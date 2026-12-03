@@ -7,10 +7,11 @@ with '-i' (see sheep(8)). The target configures the cluster with the dog
 client, which talks to a sheep over the network, so no channel is needed.
 [target] options:
 
-  host      address of a sheep, default 127.0.0.1
-  port      sheep port, default 7000
-  dog       the dog binary, default 'dog'
-  vdi_size  size of the namespace VDI, default 1G
+  host       address of a sheep, default 127.0.0.1
+  port       sheep port, default 7000
+  dog        the dog binary, default 'dog'
+  vdi_size   size of the namespace VDI, default 1G
+  cache_dir  default ~/.cache/nvme-target-control
 
 sheep maps the NVMe objects to VDIs:
 
@@ -27,20 +28,24 @@ so cleanup deletes the key VDI of the host if all its keys belong to the
 subsystem; sheep uses the first key it finds for a host and subsystem, so
 a stale key would break the next test.
 
-Each sheep listens on the port its '-i' option names, so the target
-doesn't implement the port commands: blktests connects to traddr and
-trsvid, the address of 'host' and 4420 unless set. The TLS mode is a sheep
-option, too, and sheep negotiates the DH-HMAC-CHAP hash and DH group, so
+The ports are the NVMe ports of the sheep, which their '-i' option sets,
+numbered 1 to N in the order of 'dog node list'. Every subsystem is
+reachable on all of them. traddr and trsvid default to the port of the
+sheep at 'host'. The target caches the ports in cache_dir, setup refreshes
+the cache. Ports can't be added or removed, and the TLS mode is a sheep
+option, too. sheep negotiates the DH-HMAC-CHAP hash and DH group, so
 set-host isn't implemented either.
 """
 
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from ..target import (
     DHCHAP_DHGROUPS,
     DHCHAP_HASHES,
+    Port,
     Subsystem,
     Target,
     dhchap_features,
@@ -67,30 +72,85 @@ class SheepdogTarget(Target):
     def __init__(self, config: dict[str, Any]) -> None:
         super().__init__(config)
         self.host = str(config.get('host', '127.0.0.1'))
+        self.port = str(config.get('port', 7000))
+        cache = Path(
+            config.get('cache_dir', '~/.cache/nvme-target-control')
+        ).expanduser()
+        self.cache_file = cache / f'sheepdog-{self.host}-{self.port}.json'
+
+    @staticmethod
+    def _parse_nid(nid: str) -> tuple[str, str, str]:
+        """Split 'tcp ip:ADDR port:PORT' into transport, address, port."""
+        transport, *fields = nid.split()
+        attrs = dict(f.split(':', 1) for f in fields if ':' in f)
+        return transport, attrs['ip'], attrs['port']
+
+    def _ports(self, refresh: bool = False) -> list[dict[str, Any]]:
+        """Return the NVMe ports of the sheep, cached in cache_file."""
+        if not refresh:
+            try:
+                ports: list[dict[str, Any]] = json.loads(
+                    self.cache_file.read_text()
+                )
+                return ports
+            except (OSError, ValueError):
+                pass
+        ports = []
+        for node in self._dog_json('node', 'list'):
+            if 'io_nid' not in node:
+                # This sheep doesn't export VDIs over NVMe
+                continue
+            transport, traddr, trsvcid = self._parse_nid(node['io_nid'])
+            _, addr, port = self._parse_nid(node['nid'])
+            ports.append(
+                {
+                    # RDMA ports name the RDMA mode, e.g. 'rocev2'
+                    'trtype': 'tcp' if transport == 'tcp' else 'rdma',
+                    'traddr': traddr,
+                    'trsvcid': trsvcid,
+                    'node': f'{addr}:{port}',
+                }
+            )
+        if not ports:
+            raise DogError('no sheep exports VDIs over NVMe', 0)
+        self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_file.write_text(json.dumps(ports))
+        return ports
+
+    def _default_port(self) -> dict[str, Any]:
+        """Return the NVMe port of the sheep at 'host'."""
+        ports = self._ports()
+        node = f'{resolve(self.host)}:{self.port}'
+        return next((p for p in ports if p['node'] == node), ports[0])
+
+    def trtype(self) -> str:
+        return str(self._default_port()['trtype'])
 
     def traddr(self) -> str:
-        return resolve(self.host)
+        return str(self._default_port()['traddr'])
+
+    def trsvid(self) -> str:
+        return str(self._default_port()['trsvcid'])
 
     def _dog(self, *args: str, quiet: bool = False) -> str:
         """Run dog against the sheep, return what it printed on stdout.
 
         Its stderr is passed through unless quiet.
         """
-        cmd = [
-            str(self.config.get('dog', 'dog')),
-            *args,
-            '-a',
-            self.host,
-            '-p',
-            str(self.config.get('port', 7000)),
-        ]
-        ret = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL if quiet else None,
-            text=True,
-            check=False,
-        )
+        dog = str(self.config.get('dog', 'dog'))
+        cmd = [dog, *args, '-a', self.host, '-p', self.port]
+        try:
+            ret = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL if quiet else None,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            raise DogError(
+                f"can't run '{dog}', set 'dog' in [target]", 0
+            ) from None
         if ret.returncode:
             raise DogError(
                 f'{" ".join(cmd)} failed with exit code {ret.returncode}',
@@ -161,6 +221,7 @@ class SheepdogTarget(Target):
             raise self._not_implemented(f'{nr_ports} ports')
         if tls != 'none':
             raise self._not_implemented('TLS')
+        self._ports(refresh=True)
         ns = self._ns_vdi(subsys.nqn)
         # Fails if the subsystem exists, which must then stay as it is
         self._dog('acl', 'create', subsys.nqn)
@@ -215,3 +276,20 @@ class SheepdogTarget(Target):
             self._dog('acl', 'remove', 'member', subsysnqn, hostnqn)
             self._remove_keys(hostnqn, subsysnqn)
         self._dog('acl', 'delete', subsysnqn)
+
+    # Ports: the NVMe ports of the sheep
+
+    def list_ports(self, subsysnqn: str) -> list[str]:
+        if self._acl(subsysnqn) is None:
+            return []
+        # The 'io_nid' of each sheep in 'dog node list -j' is its NVMe
+        # port; this also refreshes the ports show_port reads.
+        ports = self._ports(refresh=True)
+        return [str(i) for i in range(1, len(ports) + 1)]
+
+    def show_port(self, port: str) -> Port:
+        ports = self._ports()
+        if not port.isdigit() or not 1 <= int(port) <= len(ports):
+            raise ValueError(f'no port {port}')
+        p = ports[int(port) - 1]
+        return Port(str(p['trtype']), str(p['traddr']), str(p['trsvcid']))
