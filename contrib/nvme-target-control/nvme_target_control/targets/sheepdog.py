@@ -20,7 +20,8 @@ sheep maps the NVMe objects to VDIs:
              the subsystem UUID, which sheep reports as namespace UUID,
              and adds it to the ACL as NSID 1
   host       a member of the ACL; the DH-HMAC-CHAP keys of a host are
-             stored in a VDI named after the host NQN
+             stored in a VDI named after the host NQN, per subsystem,
+             along with the hash and DH group sheep selects
 
 Cleanup denies all hosts access to the ACL, removes the host, deletes the
 namespace VDI and deletes the ACL; sheep disconnects the controllers of
@@ -35,8 +36,11 @@ numbered 1 to N in the order of 'dog node list'. Every subsystem is
 reachable on all of them. traddr and trsvid default to the port of the
 sheep at 'host'. The target caches the ports in cache_dir, setup refreshes
 the cache. Ports can't be added or removed, and the TLS mode is a sheep
-option, too. sheep negotiates the DH-HMAC-CHAP hash and DH group, so
-set-host isn't implemented either.
+option, too.
+
+set-host changes the keys, the hash and the DH group of the host for
+every subsystem whose ACL lists the host, as sheep stores them per
+subsystem. sheep reads them again whenever the host authenticates.
 """
 
 import json
@@ -191,30 +195,17 @@ class SheepdogTarget(Target):
         return keys
 
     def _import_key(
-        self, subsys: Subsystem, key: str, ctrl: bool
+        self, hostnqn: str, subsysnqn: str, key: str, ctrl: bool
     ) -> None:
-        # The key of the controller is stored with the NQNs swapped.
-        hostnqn, subsysnqn = subsys.hostnqn, subsys.nqn
-        if ctrl:
-            hostnqn, subsysnqn = subsysnqn, hostnqn
-        for k in self._keys(subsys.hostnqn):
-            if (
-                not k.get('protocol', '').startswith('DHHC-')
-                or k.get('hostnqn') != hostnqn
-                or k.get('subsysnqn') != subsysnqn
-            ):
-                continue
-            if f'{k["protocol"]}:{k["key"]}:' == key.strip():
-                return
-            # sheep would use the old key
-            raise ValueError(
-                f'{subsys.hostnqn} has another DH-HMAC-CHAP key for '
-                f'{subsys.nqn}'
-            )
-        args = ['nvme', 'dhchap', 'import', subsys.hostnqn, key]
+        """Set the DH-HMAC-CHAP key of the host or the controller.
+
+        -f replaces the key the host has for the subsystem, which sheep
+        would use instead of a second one.
+        """
+        args = ['nvme', 'dhchap', 'import', hostnqn, key.strip(), '-f']
         if ctrl:
             args.append('-c')
-        self._dog(*args, '-A', subsys.nqn)
+        self._dog(*args, '-A', subsysnqn)
 
     def setup(
         self, subsys: Subsystem, nr_ports: int = 1, tls: str = 'none'
@@ -239,9 +230,13 @@ class SheepdogTarget(Target):
             self._dog('acl', 'add', 'vdi', subsys.nqn, ns, '-n', '1')
             self._dog('acl', 'add', 'member', subsys.nqn, subsys.hostnqn)
             if subsys.hostkey:
-                self._import_key(subsys, subsys.hostkey, ctrl=False)
+                self._import_key(
+                    subsys.hostnqn, subsys.nqn, subsys.hostkey, ctrl=False
+                )
             if subsys.ctrlkey:
-                self._import_key(subsys, subsys.ctrlkey, ctrl=True)
+                self._import_key(
+                    subsys.hostnqn, subsys.nqn, subsys.ctrlkey, ctrl=True
+                )
         except (OSError, ValueError):
             self.cleanup(subsys.nqn)
             raise
@@ -286,6 +281,38 @@ class SheepdogTarget(Target):
             if vdi.get('name') == ns:
                 self._delete_vdi(ns, '-A', subsysnqn)
         self._dog('acl', 'delete', subsysnqn)
+
+    def _host_acls(self, hostnqn: str) -> list[str]:
+        """Return the subsystems whose ACL lists the host."""
+        try:
+            records = self._dog_json('acl', 'list')
+        except DogError:
+            return []
+        return [
+            str(r['name'])
+            for r in records
+            if hostnqn in r.get('member', [])
+        ]
+
+    def set_host(self, hostnqn: str, attrs: dict[str, str]) -> None:
+        acls = self._host_acls(hostnqn)
+        if not acls:
+            raise ValueError(f'no subsystem allows host {hostnqn}')
+        for acl in acls:
+            # The hash and the DH group are stored with the host key,
+            # so import it first
+            if 'hostkey' in attrs:
+                self._import_key(hostnqn, acl, attrs['hostkey'], ctrl=False)
+            if 'ctrlkey' in attrs:
+                self._import_key(hostnqn, acl, attrs['ctrlkey'], ctrl=True)
+            args = []
+            if 'hash' in attrs:
+                # dog takes 'hmac(sha256)' like a kernel target
+                args += ['-H', attrs['hash']]
+            if 'dhgroup' in attrs:
+                args += ['-D', attrs['dhgroup']]
+            if args:
+                self._dog('nvme', 'dhchap', 'set', hostnqn, '-A', acl, *args)
 
     # Ports: the NVMe ports of the sheep
 

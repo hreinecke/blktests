@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0+
 # Copyright (c) 2026 SUSE LLC and contributors
-"""Tests for the command line, the plugin lookup and the nvmet target."""
+"""Tests for the command line, the plugin lookup and the targets."""
 
 import contextlib
 import io
@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nvme_target_control import channel, cli, plugin, target
-from nvme_target_control.targets import nvmet
+from nvme_target_control.targets import nvmet, sheepdog
 
 CONFIG = """\
 [target]
@@ -376,6 +376,78 @@ class TestNvmet(unittest.TestCase):
         self.assertEqual(
             tgt.show_port('2'), target.Port('tcp', '10.0.0.1', '4421')
         )
+
+
+
+class TestSheepdogTarget(unittest.TestCase):
+    """The dog commands of the sheepdog target."""
+
+    def setUp(self) -> None:
+        self.tgt = sheepdog.SheepdogTarget({})
+        self.runs: list[tuple[str, ...]] = []
+        self.acls: list[dict[str, Any]] = []
+
+        def dog(*args: str, quiet: bool = False) -> str:
+            self.runs.append(args)
+            return ''
+
+        def dog_json(*args: str) -> Any:
+            self.assertEqual(args, ('acl', 'list'))
+            return self.acls
+
+        mock.patch.object(self.tgt, '_dog', side_effect=dog).start()
+        mock.patch.object(
+            self.tgt, '_dog_json', side_effect=dog_json
+        ).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_features(self) -> None:
+        self.assertIn('set-host', self.tgt.features())
+
+    def test_set_host(self) -> None:
+        self.acls = [
+            {'name': 'nqn.s1', 'member': ['nqn.h'], 'vdi': []},
+            {'name': 'nqn.s2', 'member': ['nqn.other'], 'vdi': []},
+            {'name': 'nqn.s3', 'member': ['nqn.h'], 'vdi': []},
+            # an ordinary VDI, not an ACL
+            {'name': 'nqn.h'},
+        ]
+        self.tgt.set_host(
+            'nqn.h',
+            {
+                'hostkey': 'DHHC-1:00:x:',
+                'ctrlkey': 'DHHC-1:00:y:\n',
+                'hash': 'hmac(sha512)',
+                'dhgroup': 'ffdhe2048',
+            },
+        )
+        imp = ('nvme', 'dhchap', 'import', 'nqn.h')
+        hash_dhgroup = ('-H', 'hmac(sha512)', '-D', 'ffdhe2048')
+        self.assertEqual(
+            self.runs,
+            [(*imp, 'DHHC-1:00:x:', '-f', '-A', 'nqn.s1'),
+             (*imp, 'DHHC-1:00:y:', '-f', '-c', '-A', 'nqn.s1'),
+             ('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s1',
+              *hash_dhgroup),
+             (*imp, 'DHHC-1:00:x:', '-f', '-A', 'nqn.s3'),
+             (*imp, 'DHHC-1:00:y:', '-f', '-c', '-A', 'nqn.s3'),
+             ('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s3',
+              *hash_dhgroup)],
+        )  # fmt: skip
+
+    def test_set_host_dhgroup_only(self) -> None:
+        self.acls = [{'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': []}]
+        self.tgt.set_host('nqn.h', {'dhgroup': 'null'})
+        self.assertEqual(
+            self.runs,
+            [('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s', '-D', 'null')],
+        )
+
+    def test_set_host_unknown_host(self) -> None:
+        self.acls = [{'name': 'nqn.s', 'member': ['nqn.other'], 'vdi': []}]
+        with self.assertRaises(ValueError):
+            self.tgt.set_host('nqn.h', {'hash': 'hmac(sha256)'})
+        self.assertEqual(self.runs, [])
 
 
 if __name__ == '__main__':
