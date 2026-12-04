@@ -827,6 +827,8 @@ _nvme_connect_subsys() {
 	local data_digest=false
 	local tls=false
 	local concat=false
+	local connect_cmd="connect"
+	local connect_all=false
 	local port
 	local i
 	local -a ARGS
@@ -910,6 +912,10 @@ _nvme_connect_subsys() {
 				concat=true
 				shift 1
 				;;
+			--all)
+				connect_all=true;
+				shift 1
+				;;
 			*)
 				echo "WARNING: unknown argument: $1"
 				shift
@@ -935,7 +941,11 @@ _nvme_connect_subsys() {
 		fi
 		_get_nvmet_port_params "${port}" ARGS
 	fi
-	ARGS+=(--nqn "${subsysnqn}")
+	if [[ "${connect_all}" = false ]]; then
+		ARGS+=(--nqn "${subsysnqn}")
+	else
+		connect_cmd="connect-all"
+	fi
 	ARGS+=(--hostnqn="${hostnqn}")
 	ARGS+=(--hostid="${hostid}")
 	if [[ -n "${hostkey}" ]]; then
@@ -975,7 +985,7 @@ _nvme_connect_subsys() {
 		ARGS+=(--concat)
 	fi
 	ARGS+=(--output-format=json)
-	connect=$(nvme connect "${ARGS[@]}" 2> /dev/null)
+	connect=$(nvme "${connect_cmd}" "${ARGS[@]}" 2> /dev/null)
 	ret=$?
 	if [[ ${expect_failure} = false ]]; then
 		if [[ ${ret} != 0 ]]; then
