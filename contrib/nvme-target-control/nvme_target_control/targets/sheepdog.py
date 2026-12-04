@@ -17,16 +17,18 @@ sheep maps the NVMe objects to VDIs:
 
   subsystem  an ACL named after the subsystem NQN
   namespace  a VDI in the ACL; setup creates the VDI SUBSYSNQN-ns1 with
-             the subsystem UUID, which sheep reports as namespace UUID
+             the subsystem UUID, which sheep reports as namespace UUID,
+             and adds it to the ACL as NSID 1
   host       a member of the ACL; the DH-HMAC-CHAP keys of a host are
              stored in a VDI named after the host NQN
 
-Cleanup deletes the namespace VDI, removes the host and deletes the ACL;
-sheep unregisters the namespace and the subsystem from its NVMe target
-when their VDIs are deleted. dog can't delete a single DH-HMAC-CHAP key,
-so cleanup deletes the key VDI of the host if all its keys belong to the
-subsystem; sheep uses the first key it finds for a host and subsystem, so
-a stale key would break the next test.
+Cleanup denies all hosts access to the ACL, removes the host, deletes the
+namespace VDI and deletes the ACL; sheep disconnects the controllers of
+the hosts an ACL doesn't allow, and unregisters the namespace and the
+subsystem from its NVMe target when their VDIs are deleted. dog can't
+delete a single DH-HMAC-CHAP key, so cleanup deletes the key VDI of the
+host if all its keys belong to the subsystem; sheep uses the first key it
+finds for a host and subsystem, so a stale key would break the next test.
 
 The ports are the NVMe ports of the sheep, which their '-i' option sets,
 numbered 1 to N in the order of 'dog node list'. Every subsystem is
@@ -234,7 +236,7 @@ class SheepdogTarget(Target):
                 '-u',
                 subsys.uuid,
             )
-            self._dog('acl', 'add', 'vdi', subsys.nqn, ns)
+            self._dog('acl', 'add', 'vdi', subsys.nqn, ns, '-n', '1')
             self._dog('acl', 'add', 'member', subsys.nqn, subsys.hostnqn)
             if subsys.hostkey:
                 self._import_key(subsys, subsys.hostkey, ctrl=False)
@@ -266,15 +268,23 @@ class SheepdogTarget(Target):
             # setup might have failed before adding the VDI to the ACL
             self._delete_vdi(ns)
             return
+        # Deny all hosts first: sheep disconnects their controllers, so
+        # I/O in flight fails with a transport error and the hosts retry
+        # it, like when the subsystem is removed from the port of a
+        # kernel target. Deleting the namespace first would fail it with
+        # Invalid Namespace instead. Removing the hosts alone isn't
+        # enough, an ACL without members allows any host, so a host
+        # could reconnect before the namespace is gone.
+        self._dog('acl', 'deny', subsysnqn)
+        for hostnqn in acl['member']:
+            self._dog('acl', 'remove', 'member', subsysnqn, hostnqn)
+            self._remove_keys(hostnqn, subsysnqn)
         # The NVMe target of every sheep registers with the VDIs in the
         # ACL, so sheep refuses 'acl remove vdi'. Deleting the VDI makes
         # the targets unregister the namespace.
         for vdi in acl.get('vdi', []):
             if vdi.get('name') == ns:
                 self._delete_vdi(ns, '-A', subsysnqn)
-        for hostnqn in acl['member']:
-            self._dog('acl', 'remove', 'member', subsysnqn, hostnqn)
-            self._remove_keys(hostnqn, subsysnqn)
         self._dog('acl', 'delete', subsysnqn)
 
     # Ports: the NVMe ports of the sheep
