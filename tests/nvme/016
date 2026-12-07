@@ -10,7 +10,8 @@ DESCRIPTION="create/delete many NVMeOF block device-backed ns and test discovery
 
 requires() {
 	_nvme_requires
-	_require_nvme_trtype_is_loop
+	_require_nvme_trtype_is_fabrics
+	_require_nvme_target_control_feature add-ns
 }
 
 set_conditions() {
@@ -23,6 +24,7 @@ test() {
 	_setup_nvmet
 
 	local port
+	local -a ports
 	local i iterations="${NVME_NUM_ITER}"
 	local loop_dev
 	local nsid
@@ -30,24 +32,23 @@ test() {
 	loop_dev="$(losetup -f)"
 	local genctr=1
 
-	_create_nvmet_subsystem
+	_nvmet_target_setup --blkdev none
 
+	# A remote target always sets up the subsystem with namespace
+	# def_nsid, so start after it. A remote target creates the storage
+	# of the namespace itself and ignores --blkdev.
 	for ((i = 1; i <= iterations; i++)); do
-		nsid=$((def_nsid + i - 1))
+		nsid=$((def_nsid + i))
 		_create_nvmet_ns --nsid "${nsid}" \
 				 --blkdev "${loop_dev}" > /dev/null
 	done
 
-	port="$(_create_nvmet_port)"
-	_add_nvmet_subsys_to_port "$port" "${def_subsysnqn}"
-
+	_get_nvmet_ports "${def_subsysnqn}" ports
+	port="${ports[0]}"
 	genctr=$(_check_genctr "${genctr}" "$port" \
 			       "adding a subsystem to a port")
 
-	_remove_nvmet_subsystem_from_port "${port}" "${def_subsysnqn}"
-	_remove_nvmet_port "${port}"
-
-	_remove_nvmet_subsystem "${def_subsysnqn}"
+	_nvmet_target_cleanup
 
 	echo "Test complete"
 }
