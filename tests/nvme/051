@@ -13,7 +13,7 @@ QUICK=1
 requires() {
 	_nvme_requires
 	_require_nvme_trtype_is_fabrics
-	_require_kernel_nvme_target
+	_require_nvme_target_control_feature set-ns
 }
 
 set_conditions() {
@@ -21,10 +21,10 @@ set_conditions() {
 }
 
 ns_enable_disable_loop() {
-	local ns="$1"
+	local nsid="$1"
 	for ((i = 1; i <= 200; i++)); do
-		echo 0 > "${ns}/enable"
-		echo 1 > "${ns}/enable"
+		_disable_nvmet_ns "${nsid}"
+		_enable_nvmet_ns "${nsid}"
 	done
 }
 
@@ -34,12 +34,11 @@ test() {
 	_setup_nvmet
 
 	_nvmet_target_setup
-	ns="${NVMET_CFS}/subsystems/${def_subsysnqn}/namespaces/${def_nsid}"
 
 	# fire off two enable/disable loops concurrently and wait
 	# for them to complete...
-	ns_enable_disable_loop "$ns" &
-	ns_enable_disable_loop "$ns" &
+	ns_enable_disable_loop "${def_nsid}" &
+	ns_enable_disable_loop "${def_nsid}" &
 	wait
 
 	_nvmet_target_cleanup
