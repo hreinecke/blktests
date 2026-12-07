@@ -16,6 +16,11 @@ source tree.
 Tests which change the local nvmet configfs, e.g. `attr_qid_max`, skip with
 a remote target.
 
+Besides the namespace setup creates, a target may implement commands to
+add a namespace (`add-ns --subsysnqn NQN --nsid NSID [--uuid UUID]`, which
+prints the UUID, a random one by default), to remove one (`del-ns`) and to
+enable or disable one (`set-ns ... --enable|--disable`).
+
 ## Configuration
 
 `~/.config/blktests/nvme_target_control.toml`, or the file
@@ -68,7 +73,9 @@ port listens on `traddr` at `trsvid` unless another port of the target
 does. The nvmet target implements all port commands: `add-ports`,
 `add-port`, `remove-port`, `list-ports`, `show-port` and `set-ana`, and
 `set-host`, which changes the DH-CHAP keys, hash and DH group of the
-host.
+host. It implements the namespace commands `add-ns`, `del-ns` and
+`set-ns`, too: `add-ns` always puts the new namespace on a loop device on
+a new image file, which `del-ns` and cleanup remove.
 
 | Option | Meaning |
 | --- | --- |
@@ -164,9 +171,10 @@ to it directly. A target configured with shell commands can use a channel:
 channel is a subclass of `Channel` which returns the command running
 `sh -s -- ARGS` on the target and the host name of the target.
 
-The port commands and `set-host` are optional. A target implements them
-by overriding `add_ports`, `add_port`, `remove_port`, `list_ports`,
-`show_port`, `set_ana` and `set_host`. `config --show-features` lists the
+The port commands, `set-host` and the namespace commands are optional. A
+target implements them by overriding `add_ports`, `add_port`,
+`remove_port`, `list_ports`, `show_port`, `set_ana`, `set_host`, `add_ns`,
+`del_ns` and `set_ns`. `config --show-features` lists the
 ones it overrides, followed by the class attribute `extra_features`: the
 DH-HMAC-CHAP hashes and DH groups the target supports, e.g.
 `dhchap-sha256` or `dhchap-ffdhe2048` (`dhchap_features()` builds them),

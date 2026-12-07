@@ -50,9 +50,27 @@ class RecordingTarget(target.Target):
         self.calls.append(('cleanup', subsysnqn))
 
 
+class NsRecordingTarget(RecordingTarget):
+    """A target plugin which also records the namespace commands."""
+
+    def add_ns(self, subsysnqn: str, ns: target.Namespace) -> None:
+        self.calls.append(('add-ns', (subsysnqn, ns)))
+
+    def del_ns(self, subsysnqn: str, nsid: int) -> None:
+        self.calls.append(('del-ns', (subsysnqn, nsid)))
+
+    def set_ns(self, subsysnqn: str, nsid: int, enable: bool) -> None:
+        self.calls.append(('set-ns', (subsysnqn, nsid, enable)))
+
+
 PLUGIN = """\
 [target]
 type = "fake_array:RecordingTarget"
+"""
+
+PLUGIN_NS = """\
+[target]
+type = "fake_array:NsRecordingTarget"
 """
 
 
@@ -69,6 +87,9 @@ class ConfigTestCase(unittest.TestCase):
         self.addCleanup(env.stop)
         module = types.ModuleType('fake_array')
         module.RecordingTarget = RecordingTarget  # type: ignore[attr-defined]
+        module.NsRecordingTarget = (  # type: ignore[attr-defined]
+            NsRecordingTarget
+        )
         modules = mock.patch.dict(sys.modules, {'fake_array': module})
         modules.start()
         self.addCleanup(modules.stop)
@@ -174,12 +195,58 @@ class TestCli(ConfigTestCase):
         self.assertEqual(
             self.show('features'),
             'add-ports add-port remove-port list-ports show-port set-ana '
-            'set-host nsid dhchap-sha256 dhchap-sha384 dhchap-sha512 '
-            'dhchap-null dhchap-ffdhe2048 dhchap-ffdhe3072 dhchap-ffdhe4096 '
-            'dhchap-ffdhe6144 dhchap-ffdhe8192',
+            'set-host add-ns del-ns set-ns nsid dhchap-sha256 dhchap-sha384 '
+            'dhchap-sha512 dhchap-null dhchap-ffdhe2048 dhchap-ffdhe3072 '
+            'dhchap-ffdhe4096 dhchap-ffdhe6144 dhchap-ffdhe8192',
         )
         self.config.write_text(PLUGIN)
         self.assertEqual(self.show('features'), '')
+        self.config.write_text(PLUGIN_NS)
+        self.assertEqual(self.show('features'), 'add-ns del-ns set-ns')
+
+    def test_ns_commands(self) -> None:
+        self.config.write_text(PLUGIN_NS)
+        nqn = ['--subsysnqn', 'nqn.s']
+        ret, out, err = self.main(['add-ns', *nqn, '--nsid', '2'])
+        self.assertEqual((ret, err), (0, ''))
+        ret, out2, err = self.main(
+            ['add-ns', *nqn, '--nsid', '3', '--uuid', 'u3']
+        )
+        self.assertEqual((ret, out2, err), (0, 'u3\n', ''))
+        for argv in (
+            ['set-ns', *nqn, '--nsid', '2', '--disable'],
+            ['set-ns', *nqn, '--nsid', '2', '--enable'],
+            ['del-ns', *nqn, '--nsid', '2'],
+        ):
+            ret, _, err = self.main(argv)
+            self.assertEqual((ret, err), (0, ''))
+        # add-ns prints the random UUID it picked
+        uuid2 = out.strip()
+        self.assertEqual(
+            RecordingTarget.calls,
+            [('add-ns', ('nqn.s', target.Namespace(2, uuid2))),
+             ('add-ns', ('nqn.s', target.Namespace(3, 'u3'))),
+             ('set-ns', ('nqn.s', 2, False)),
+             ('set-ns', ('nqn.s', 2, True)),
+             ('del-ns', ('nqn.s', 2))],
+        )  # fmt: skip
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            cli.main(['set-ns', *nqn, '--nsid', '2'])
+        # The target refuses an invalid NSID before doing anything
+        ret, _, err = self.main(['add-ns', *nqn, '--nsid', '0'])
+        self.assertEqual(ret, 1)
+        self.assertIn('invalid NSID 0', err)
+
+    def test_ns_commands_not_implemented(self) -> None:
+        self.config.write_text(PLUGIN)
+        ret, _, err = self.main(
+            ['del-ns', '--subsysnqn', 'nqn.s', '--nsid', '1']
+        )
+        self.assertEqual(ret, 1)
+        self.assertIn('does not implement del-ns', err)
 
     def test_set_host(self) -> None:
         with mock.patch.object(nvmet.NvmetTarget, 'set_host') as set_host:
@@ -398,6 +465,19 @@ class TestNvmet(unittest.TestCase):
             [args for _, args in FakeChannel.runs],
             [['set-host', 'nqn.h', 'dhchap_ctrl_key', 'DHHC-1:00:x:'],
              ['set-host', 'nqn.h', 'dhchap_hash', 'hmac(sha512)']],
+        )  # fmt: skip
+
+        tgt = self.target({'img_size': '2G'})
+        tgt.add_ns('nqn.s', target.Namespace(2, 'u2'))
+        tgt.set_ns('nqn.s', 2, False)
+        tgt.set_ns('nqn.s', 2, True)
+        tgt.del_ns('nqn.s', 2)
+        self.assertEqual(
+            [args for _, args in FakeChannel.runs],
+            [['add-ns', 'nqn.s', '2', 'u2', '2G'],
+             ['set-ns', 'nqn.s', '2', '0'],
+             ['set-ns', 'nqn.s', '2', '1'],
+             ['del-ns', 'nqn.s', '2']],
         )  # fmt: skip
 
         tgt = self.target({}, 'tcp 10.0.0.1 4421\n')

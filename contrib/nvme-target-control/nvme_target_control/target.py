@@ -248,6 +248,18 @@ class Target(ABC):
         """
         raise self._not_implemented('set-host')
 
+    def add_ns(self, subsysnqn: str, ns: Namespace) -> None:
+        """Add an enabled namespace to the subsystem."""
+        raise self._not_implemented('add-ns')
+
+    def del_ns(self, subsysnqn: str, nsid: int) -> None:
+        """Remove namespace nsid from the subsystem."""
+        raise self._not_implemented('del-ns')
+
+    def set_ns(self, subsysnqn: str, nsid: int, enable: bool) -> None:
+        """Enable or disable namespace nsid of the subsystem."""
+        raise self._not_implemented('set-ns')
+
 
 # The optional commands and the Target methods implementing them
 OPTIONAL_COMMANDS = {
@@ -258,6 +270,9 @@ OPTIONAL_COMMANDS = {
     'show-port': 'show_port',
     'set-ana': 'set_ana',
     'set-host': 'set_host',
+    'add-ns': 'add_ns',
+    'del-ns': 'del_ns',
+    'set-ns': 'set_ns',
 }
 
 TARGETS = {
