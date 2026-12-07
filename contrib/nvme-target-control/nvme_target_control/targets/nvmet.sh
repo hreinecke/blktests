@@ -7,9 +7,9 @@
 #
 # Usage: nvmet.sh COMMAND ARGS...
 #
-#   setup TRTYPE TRADDR TRSVCID TLS NR_PORTS SUBSYSNQN SUBSYS_UUID BLKDEV
+#   setup TRTYPE TRADDR TRSVCID TLS NR_PORTS SUBSYSNQN NSID NS_UUID BLKDEV
 #         IMG_SIZE HOSTNQN HOSTKEY CTRLKEY
-#	Create a subsystem with namespace 1, allow one host and export the
+#	Create a subsystem with namespace NSID, allow one host and export the
 #	subsystem on NR_PORTS new ports.  Without BLKDEV, the namespace is a
 #	loop device on an IMG_SIZE image file, cleanup removes both.
 #   cleanup SUBSYSNQN
@@ -122,12 +122,13 @@ setup() {
 	tls=$4
 	nr_ports=$5
 	subsysnqn=$6
-	subsys_uuid=$7
-	blkdev=$8
-	img_size=$9
-	hostnqn=${10}
-	hostkey=${11}
-	ctrlkey=${12}
+	nsid=$7
+	ns_uuid=$8
+	blkdev=$9
+	img_size=${10}
+	hostnqn=${11}
+	hostkey=${12}
+	ctrlkey=${13}
 
 	modprobe nvmet
 
@@ -152,10 +153,11 @@ setup() {
 	subsys="${cfs}/subsystems/${subsysnqn}"
 	mkdir "${subsys}"
 	echo 0 > "${subsys}/attr_allow_any_host"
-	mkdir "${subsys}/namespaces/1"
-	echo "${blkdev}" > "${subsys}/namespaces/1/device_path"
-	echo "${subsys_uuid}" > "${subsys}/namespaces/1/device_uuid"
-	echo 1 > "${subsys}/namespaces/1/enable"
+	ns="${subsys}/namespaces/${nsid}"
+	mkdir "${ns}"
+	echo "${blkdev}" > "${ns}/device_path"
+	echo "${ns_uuid}" > "${ns}/device_uuid"
+	echo 1 > "${ns}/enable"
 	ln -s "${host}" "${subsys}/allowed_hosts/${hostnqn}"
 
 	add_ports "${trtype}" "${traddr}" "${trsvcid}" "${tls}" \

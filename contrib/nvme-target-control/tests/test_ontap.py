@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nvme_target_control import target
-from nvme_target_control.target import Subsystem
+from nvme_target_control.target import Namespace, Subsystem
 from nvme_target_control.targets import ontap
 
 SVM_UUID = 'd714f2f5-ab77-11ed-af12-00a0988fb732'
@@ -289,6 +289,11 @@ class TestOntapSubsystems(OntapTestCase):
             tgt.setup(Subsystem('nqn.foo', 'u', HOSTNQN))
         with self.assertRaises(NotImplementedError):
             tgt.setup(self.subsys(), tls='required')
+        with self.assertRaises(NotImplementedError):
+            uuid = tgt.value('subsys_uuid')
+            tgt.setup(
+                Subsystem(NQN, uuid, HOSTNQN, namespace=Namespace(2, uuid))
+            )
         with self.assertRaisesRegex(ontap.OntapError, 'no port 3'):
             tgt.show_port('3')
         with self.assertRaises(NotImplementedError):

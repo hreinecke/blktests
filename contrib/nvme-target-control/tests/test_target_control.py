@@ -138,7 +138,21 @@ class TestCli(ConfigTestCase):
         self.assertEqual(subsys.nqn, 'blktests-subsystem-1')
         self.assertEqual(subsys.ctrlkey, 'ckey')
         self.assertEqual((nr_ports, tls), (1, 'none'))
+        self.assertEqual(
+            subsys.ns,
+            target.Namespace(1, '91fdba0d-f87b-4c25-b80f-db7be1418b9e'),
+        )
         self.assertEqual((cmd2, nqn), ('cleanup', 'blktests-subsystem-1'))
+
+    def test_setup_nsid(self) -> None:
+        self.config.write_text(PLUGIN)
+        ret, _, err = self.main([*SETUP_ARGS, '--nsid', '3'])
+        self.assertEqual((ret, err), (0, ''))
+        ((_, (subsys, _, _)),) = RecordingTarget.calls
+        self.assertEqual(subsys.ns.nsid, 3)
+        ret, _, err = self.main([*SETUP_ARGS, '--nsid', '0'])
+        self.assertEqual(ret, 1)
+        self.assertIn('invalid NSID 0', err)
 
     def test_setup_ports_tls(self) -> None:
         self.config.write_text(PLUGIN)
@@ -160,8 +174,8 @@ class TestCli(ConfigTestCase):
         self.assertEqual(
             self.show('features'),
             'add-ports add-port remove-port list-ports show-port set-ana '
-            'set-host dhchap-sha256 dhchap-sha384 dhchap-sha512 dhchap-null '
-            'dhchap-ffdhe2048 dhchap-ffdhe3072 dhchap-ffdhe4096 '
+            'set-host nsid dhchap-sha256 dhchap-sha384 dhchap-sha512 '
+            'dhchap-null dhchap-ffdhe2048 dhchap-ffdhe3072 dhchap-ffdhe4096 '
             'dhchap-ffdhe6144 dhchap-ffdhe8192',
         )
         self.config.write_text(PLUGIN)
@@ -225,6 +239,17 @@ class TestCli(ConfigTestCase):
         ret, _, err = self.main(SETUP_ARGS)
         self.assertEqual(ret, 1)
         self.assertIn('FileNotFoundError', err)
+
+
+class TestSubsystem(unittest.TestCase):
+    def test_default_namespace(self) -> None:
+        subsys = target.Subsystem('nqn.s', 'uuid-1', 'nqn.h')
+        self.assertEqual(subsys.ns, target.Namespace(1, 'uuid-1'))
+
+    def test_invalid_nsid(self) -> None:
+        for nsid in (0, 0xFFFFFFFF):
+            with self.assertRaises(ValueError):
+                target.Namespace(nsid, 'u')
 
 
 class TestPlugin(unittest.TestCase):
@@ -319,18 +344,21 @@ class TestNvmet(unittest.TestCase):
         self.assertEqual(
             args,
             ['setup', 'tcp', '192.0.2.5', '4420', 'none', '1', 'nqn.s',
-             'uuid', '', '1G', 'nqn.h', 'hk', 'ck'],
+             '1', 'uuid', '', '1G', 'nqn.h', 'hk', 'ck'],
         )  # fmt: skip
 
     def test_setup_options(self) -> None:
         tgt = self.target(
             {'blkdev': '/dev/nullb0', 'traddr': '10.0.0.1', 'trsvid': 4430}
         )
-        tgt.setup(target.Subsystem('nqn.s', 'uuid', 'nqn.h'), 2, 'required')
+        subsys = target.Subsystem(
+            'nqn.s', 'uuid', 'nqn.h', namespace=target.Namespace(5, 'u5')
+        )
+        tgt.setup(subsys, 2, 'required')
         ((_, args),) = FakeChannel.runs
         self.assertEqual(
-            args[2:6] + args[8:9],
-            ['10.0.0.1', '4430', 'required', '2', '/dev/nullb0'],
+            args[2:6] + args[7:10],
+            ['10.0.0.1', '4430', 'required', '2', '5', 'u5', '/dev/nullb0'],
         )
 
     def test_cleanup(self) -> None:
