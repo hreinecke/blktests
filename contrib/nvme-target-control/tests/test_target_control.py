@@ -50,9 +50,27 @@ class RecordingTarget(target.Target):
         self.calls.append(('cleanup', subsysnqn))
 
 
+class NsRecordingTarget(RecordingTarget):
+    """A target plugin which also records the namespace commands."""
+
+    def add_ns(self, subsysnqn: str, ns: target.Namespace) -> None:
+        self.calls.append(('add-ns', (subsysnqn, ns)))
+
+    def del_ns(self, subsysnqn: str, nsid: int) -> None:
+        self.calls.append(('del-ns', (subsysnqn, nsid)))
+
+    def set_ns(self, subsysnqn: str, nsid: int, enable: bool) -> None:
+        self.calls.append(('set-ns', (subsysnqn, nsid, enable)))
+
+
 PLUGIN = """\
 [target]
 type = "fake_array:RecordingTarget"
+"""
+
+PLUGIN_NS = """\
+[target]
+type = "fake_array:NsRecordingTarget"
 """
 
 
@@ -69,6 +87,9 @@ class ConfigTestCase(unittest.TestCase):
         self.addCleanup(env.stop)
         module = types.ModuleType('fake_array')
         module.RecordingTarget = RecordingTarget  # type: ignore[attr-defined]
+        module.NsRecordingTarget = (  # type: ignore[attr-defined]
+            NsRecordingTarget
+        )
         modules = mock.patch.dict(sys.modules, {'fake_array': module})
         modules.start()
         self.addCleanup(modules.stop)
@@ -174,12 +195,58 @@ class TestCli(ConfigTestCase):
         self.assertEqual(
             self.show('features'),
             'add-ports add-port remove-port list-ports show-port set-ana '
-            'set-host nsid dhchap-sha256 dhchap-sha384 dhchap-sha512 '
-            'dhchap-null dhchap-ffdhe2048 dhchap-ffdhe3072 dhchap-ffdhe4096 '
-            'dhchap-ffdhe6144 dhchap-ffdhe8192',
+            'set-host add-ns del-ns set-ns nsid dhchap-sha256 dhchap-sha384 '
+            'dhchap-sha512 dhchap-null dhchap-ffdhe2048 dhchap-ffdhe3072 '
+            'dhchap-ffdhe4096 dhchap-ffdhe6144 dhchap-ffdhe8192',
         )
         self.config.write_text(PLUGIN)
         self.assertEqual(self.show('features'), '')
+        self.config.write_text(PLUGIN_NS)
+        self.assertEqual(self.show('features'), 'add-ns del-ns set-ns')
+
+    def test_ns_commands(self) -> None:
+        self.config.write_text(PLUGIN_NS)
+        nqn = ['--subsysnqn', 'nqn.s']
+        ret, out, err = self.main(['add-ns', *nqn, '--nsid', '2'])
+        self.assertEqual((ret, err), (0, ''))
+        ret, out2, err = self.main(
+            ['add-ns', *nqn, '--nsid', '3', '--uuid', 'u3']
+        )
+        self.assertEqual((ret, out2, err), (0, 'u3\n', ''))
+        for argv in (
+            ['set-ns', *nqn, '--nsid', '2', '--disable'],
+            ['set-ns', *nqn, '--nsid', '2', '--enable'],
+            ['del-ns', *nqn, '--nsid', '2'],
+        ):
+            ret, _, err = self.main(argv)
+            self.assertEqual((ret, err), (0, ''))
+        # add-ns prints the random UUID it picked
+        uuid2 = out.strip()
+        self.assertEqual(
+            RecordingTarget.calls,
+            [('add-ns', ('nqn.s', target.Namespace(2, uuid2))),
+             ('add-ns', ('nqn.s', target.Namespace(3, 'u3'))),
+             ('set-ns', ('nqn.s', 2, False)),
+             ('set-ns', ('nqn.s', 2, True)),
+             ('del-ns', ('nqn.s', 2))],
+        )  # fmt: skip
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            cli.main(['set-ns', *nqn, '--nsid', '2'])
+        # The target refuses an invalid NSID before doing anything
+        ret, _, err = self.main(['add-ns', *nqn, '--nsid', '0'])
+        self.assertEqual(ret, 1)
+        self.assertIn('invalid NSID 0', err)
+
+    def test_ns_commands_not_implemented(self) -> None:
+        self.config.write_text(PLUGIN)
+        ret, _, err = self.main(
+            ['del-ns', '--subsysnqn', 'nqn.s', '--nsid', '1']
+        )
+        self.assertEqual(ret, 1)
+        self.assertIn('does not implement del-ns', err)
 
     def test_set_host(self) -> None:
         with mock.patch.object(nvmet.NvmetTarget, 'set_host') as set_host:
@@ -400,6 +467,19 @@ class TestNvmet(unittest.TestCase):
              ['set-host', 'nqn.h', 'dhchap_hash', 'hmac(sha512)']],
         )  # fmt: skip
 
+        tgt = self.target({'img_size': '2G'})
+        tgt.add_ns('nqn.s', target.Namespace(2, 'u2'))
+        tgt.set_ns('nqn.s', 2, False)
+        tgt.set_ns('nqn.s', 2, True)
+        tgt.del_ns('nqn.s', 2)
+        self.assertEqual(
+            [args for _, args in FakeChannel.runs],
+            [['add-ns', 'nqn.s', '2', 'u2', '2G'],
+             ['set-ns', 'nqn.s', '2', '0'],
+             ['set-ns', 'nqn.s', '2', '1'],
+             ['del-ns', 'nqn.s', '2']],
+        )  # fmt: skip
+
         tgt = self.target({}, 'tcp 10.0.0.1 4421\n')
         self.assertEqual(
             tgt.show_port('2'), target.Port('tcp', '10.0.0.1', '4421')
@@ -411,9 +491,13 @@ class TestSheepdogTarget(unittest.TestCase):
     """The dog commands of the sheepdog target."""
 
     def setUp(self) -> None:
-        self.tgt = sheepdog.SheepdogTarget({})
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tgt = sheepdog.SheepdogTarget({'cache_dir': tmp.name})
         self.runs: list[tuple[str, ...]] = []
         self.acls: list[dict[str, Any]] = []
+        # 'vdi list -A any' records, the VDIs in an ACL have an acl_id
+        self.vdis: list[dict[str, Any]] = []
 
         def dog(*args: str, quiet: bool = False) -> str:
             self.runs.append(args)
@@ -422,6 +506,12 @@ class TestSheepdogTarget(unittest.TestCase):
         def dog_json(*args: str) -> Any:
             if args[0] == 'nvme':
                 return []
+            if args[0] == 'vdi':
+                self.assertEqual(args[:4], ('vdi', 'list', '-A', 'any'))
+                names = args[4:]
+                return [
+                    v for v in self.vdis if not names or v['name'] in names
+                ]
             self.assertEqual(args[:2], ('acl', 'list'))
             return [
                 a for a in self.acls if len(args) < 3 or a['name'] == args[2]
@@ -436,6 +526,104 @@ class TestSheepdogTarget(unittest.TestCase):
     def test_features(self) -> None:
         self.assertIn('set-host', self.tgt.features())
         self.assertIn('nsid', self.tgt.features())
+        self.assertIn('add-ns', self.tgt.features())
+        self.assertIn('del-ns', self.tgt.features())
+        self.assertIn('set-ns', self.tgt.features())
+
+    def test_add_ns(self) -> None:
+        self.tgt.add_ns('nqn.s', target.Namespace(2, 'u2'))
+        self.assertEqual(
+            self.runs,
+            [('vdi', 'create', 'nqn.s-ns2', '1G', '-u', 'u2'),
+             ('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns2', '-n', '2')],
+        )  # fmt: skip
+
+    def test_del_ns(self) -> None:
+        self.acls = [
+            {
+                'name': 'nqn.s',
+                'member': [],
+                'vdi': [
+                    {'name': 'nqn.s-ns1', 'nsid': 1},
+                    {},
+                    {'name': 'other', 'nsid': 3},
+                ],
+            }
+        ]
+        self.tgt.del_ns('nqn.s', 3)
+        self.assertEqual(
+            self.runs, [('vdi', 'delete', 'other', '-A', 'nqn.s')]
+        )
+        with self.assertRaisesRegex(ValueError, 'no namespace 2'):
+            self.tgt.del_ns('nqn.s', 2)
+        with self.assertRaisesRegex(ValueError, 'no subsystem'):
+            self.tgt.del_ns('nqn.none', 1)
+
+    def acl_with(self, *vdis: dict[str, Any]) -> None:
+        self.acls = [{'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': list(vdis)}]
+
+    def test_set_ns(self) -> None:
+        self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
+        # enabling an enabled namespace changes nothing
+        self.tgt.set_ns('nqn.s', 1, True)
+        self.assertEqual(self.runs, [])
+
+        self.tgt.set_ns('nqn.s', 1, False)
+        self.assertEqual(
+            self.runs, [('acl', 'remove', 'vdi', 'nqn.s', 'nqn.s-ns1')]
+        )
+        # dog leaves an empty slot behind
+        self.acl_with({'nsid': 1})
+        self.vdis = [{'name': 'nqn.s-ns1'}]
+        self.runs.clear()
+        self.tgt.set_ns('nqn.s', 1, False)
+        self.assertEqual(self.runs, [])
+
+        self.tgt.set_ns('nqn.s', 1, True)
+        self.assertEqual(
+            self.runs,
+            [('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns1', '-n', '1')],
+        )
+
+    def test_set_ns_unknown(self) -> None:
+        self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
+        # in another ACL, so not a disabled namespace of nqn.s
+        self.vdis = [{'name': 'nqn.s-ns2', 'acl_id': 1}]
+        for enable in (True, False):
+            with self.assertRaisesRegex(ValueError, 'no namespace 2'):
+                self.tgt.set_ns('nqn.s', 2, enable)
+        with self.assertRaisesRegex(ValueError, 'no subsystem'):
+            self.tgt.set_ns('nqn.none', 1, False)
+        self.assertEqual(self.runs, [])
+
+    def test_disabled_ns_del_and_cleanup(self) -> None:
+        self.acl_with(
+            {'name': 'nqn.s-ns1', 'nsid': 1}, {'name': 'nqn.s-ns2', 'nsid': 2}
+        )
+        self.tgt.set_ns('nqn.s', 1, False)
+        self.tgt.set_ns('nqn.s', 2, False)
+        self.acl_with({}, {})
+        self.vdis = [
+            {'name': 'nqn.s-ns1'},
+            {'name': 'nqn.s-ns2'},
+            # not namespaces of nqn.s
+            {'name': 'nqn.s-nsx'},
+            {'name': 'nqn.s-ns3', 'acl_id': 1},
+            {'name': 'nqn.s-ns4', 'is_snapshot': True},
+        ]
+        self.runs.clear()
+        self.tgt.del_ns('nqn.s', 2)
+        self.assertEqual(self.runs, [('vdi', 'delete', 'nqn.s-ns2')])
+        del self.vdis[1]
+        self.runs.clear()
+        self.tgt.cleanup('nqn.s')
+        self.assertEqual(
+            self.runs,
+            [('acl', 'deny', 'nqn.s'),
+             ('acl', 'remove', 'member', 'nqn.s', 'nqn.h'),
+             ('acl', 'delete', 'nqn.s'),
+             ('vdi', 'delete', 'nqn.s-ns1')],
+        )  # fmt: skip
 
     def test_setup_nsid(self) -> None:
         subsys = target.Subsystem(

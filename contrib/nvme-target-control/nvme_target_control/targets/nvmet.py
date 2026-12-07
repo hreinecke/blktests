@@ -12,7 +12,10 @@ It runs on the target through a channel, ssh by default. [target] options:
   blkdev       block device or file backing the namespace; by default
                setup creates a loop device on an image file on the target
                and cleanup removes both
-  img_size     size of the image file, default 1G
+  img_size     size of the image files, default 1G
+
+add-ns always creates a loop device on a new image file on the target, it
+doesn't use blkdev.
 
 A new port gets the lowest free port ID N >= 1 and the service ID
 trsvid + N - 1, so the first port listens on trsvid. The values of
@@ -27,6 +30,7 @@ from .. import channel
 from ..target import (
     DHCHAP_DHGROUPS,
     DHCHAP_HASHES,
+    Namespace,
     Port,
     Subsystem,
     Target,
@@ -118,3 +122,18 @@ class NvmetTarget(Target):
     def set_host(self, hostnqn: str, attrs: dict[str, str]) -> None:
         for name, value in attrs.items():
             self._run('set-host', hostnqn, HOST_ATTRS[name], value)
+
+    def add_ns(self, subsysnqn: str, ns: Namespace) -> None:
+        self._run(
+            'add-ns',
+            subsysnqn,
+            str(ns.nsid),
+            ns.uuid,
+            str(self.config.get('img_size', '1G')),
+        )
+
+    def del_ns(self, subsysnqn: str, nsid: int) -> None:
+        self._run('del-ns', subsysnqn, str(nsid))
+
+    def set_ns(self, subsysnqn: str, nsid: int, enable: bool) -> None:
+        self._run('set-ns', subsysnqn, str(nsid), str(int(enable)))

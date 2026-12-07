@@ -5,6 +5,7 @@
 import argparse
 import os
 import sys
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -110,6 +111,15 @@ def run(config: dict[str, Any], args: argparse.Namespace) -> None:
             if getattr(args, name) is not None
         }
         tgt.set_host(args.hostnqn, attrs)
+    elif args.cmd == 'add-ns':
+        ns = target.Namespace(args.nsid, args.uuid or str(uuid.uuid4()))
+        tgt.add_ns(args.subsysnqn, ns)
+        # Like _create_nvmet_ns in common/nvme
+        print(ns.uuid)
+    elif args.cmd == 'del-ns':
+        tgt.del_ns(args.subsysnqn, args.nsid)
+    elif args.cmd == 'set-ns':
+        tgt.set_ns(args.subsysnqn, args.nsid, args.enable)
 
 
 def add_subsys_args(
@@ -178,6 +188,23 @@ def build_parser() -> argparse.ArgumentParser:
     set_host.add_argument('--hostnqn', required=True)
     for name in target.HOST_ATTRS:
         set_host.add_argument('--' + name)
+
+    add_ns = sub.add_parser('add-ns')
+    add_ns.add_argument('--subsysnqn', required=True)
+    add_ns.add_argument('--nsid', type=int, required=True)
+    # A random UUID by default
+    add_ns.add_argument('--uuid')
+
+    del_ns = sub.add_parser('del-ns')
+    del_ns.add_argument('--subsysnqn', required=True)
+    del_ns.add_argument('--nsid', type=int, required=True)
+
+    set_ns = sub.add_parser('set-ns')
+    set_ns.add_argument('--subsysnqn', required=True)
+    set_ns.add_argument('--nsid', type=int, required=True)
+    state = set_ns.add_mutually_exclusive_group(required=True)
+    state.add_argument('--enable', action='store_true', dest='enable')
+    state.add_argument('--disable', action='store_false', dest='enable')
 
     cfg = sub.add_parser('config')
     for option in SHOW:

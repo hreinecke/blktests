@@ -31,6 +31,14 @@
 #   set-host HOSTNQN ATTR VALUE
 #	Set a DH-CHAP attribute of a host: dhchap_key, dhchap_ctrl_key,
 #	dhchap_hash or dhchap_dhgroup.
+#   add-ns SUBSYSNQN NSID NS_UUID IMG_SIZE
+#	Add an enabled namespace on a loop device on a new IMG_SIZE image
+#	file to a subsystem.  del-ns and cleanup remove both.
+#   del-ns SUBSYSNQN NSID
+#	Remove a namespace, and the loop device and image file add-ns
+#	created for it.
+#   set-ns SUBSYSNQN NSID ENABLE
+#	Enable (ENABLE 1) or disable (ENABLE 0) a namespace.
 #
 # A new port gets the lowest free port ID N >= 1 and the service ID
 # TRSVCID + N - 1.  TLS is none, not-required or required.
@@ -115,6 +123,55 @@ remove_port() {
 	rmdir "${p}"
 }
 
+# ns_path SUBSYSNQN NSID: set the configfs directory of a namespace in $ns
+ns_path() {
+	ns="${cfs}/subsystems/$1/namespaces/$2"
+}
+
+# create_ns SUBSYSNQN NSID NS_UUID BLKDEV: add an enabled namespace
+create_ns() {
+	ns_path "$1" "$2"
+	mkdir "${ns}"
+	echo "$4" > "${ns}/device_path"
+	echo "$3" > "${ns}/device_uuid"
+	echo 1 > "${ns}/enable"
+}
+
+add_ns() {
+	[ -d "${cfs}/subsystems/$1" ] || die "no subsystem $1"
+	ns_path "$1" "$2"
+	[ -e "${ns}" ] && die "subsystem $1 has a namespace $2"
+	dir="${state}/$1"
+	mkdir -p "${dir}"
+	img="${dir}/ns$2.img"
+	rm -f "${img}"
+	truncate -s "$4" "${img}"
+	blkdev=$(losetup -f --show "${img}")
+	echo "${blkdev}" > "${dir}/ns$2.loop"
+	create_ns "$1" "$2" "$3" "${blkdev}"
+}
+
+del_ns() {
+	ns_path "$1" "$2"
+	[ -d "${ns}" ] || die "subsystem $1 has no namespace $2"
+	echo 0 > "${ns}/enable"
+	rmdir "${ns}"
+	loop="${state}/$1/ns$2.loop"
+	if [ -f "${loop}" ]; then
+		losetup -d "$(cat "${loop}")"
+		rm -f "${loop}" "${state}/$1/ns$2.img"
+	fi
+}
+
+set_ns() {
+	ns_path "$1" "$2"
+	[ -d "${ns}" ] || die "subsystem $1 has no namespace $2"
+	case "$3" in
+	0|1)	echo "$3" > "${ns}/enable" ;;
+	*)	die "set-ns: ENABLE must be 0 or 1" ;;
+	esac
+}
+
 setup() {
 	trtype=$1
 	traddr=$2
@@ -153,11 +210,7 @@ setup() {
 	subsys="${cfs}/subsystems/${subsysnqn}"
 	mkdir "${subsys}"
 	echo 0 > "${subsys}/attr_allow_any_host"
-	ns="${subsys}/namespaces/${nsid}"
-	mkdir "${ns}"
-	echo "${blkdev}" > "${ns}/device_path"
-	echo "${ns_uuid}" > "${ns}/device_uuid"
-	echo 1 > "${ns}/enable"
+	create_ns "${subsysnqn}" "${nsid}" "${ns_uuid}" "${blkdev}"
 	ln -s "${host}" "${subsys}/allowed_hosts/${hostnqn}"
 
 	add_ports "${trtype}" "${traddr}" "${trsvcid}" "${tls}" \
@@ -200,6 +253,12 @@ cleanup() {
 		losetup -d "$(cat "${state}/${subsysnqn}.loop")"
 		rm -f "${state}/${subsysnqn}.loop" "${state}/${subsysnqn}.img"
 	fi
+	# The namespaces add-ns created
+	for loop in "${state}/${subsysnqn}"/*.loop; do
+		[ -f "${loop}" ] || continue
+		losetup -d "$(cat "${loop}")"
+	done
+	rm -rf "${state:?}/${subsysnqn}"
 }
 
 list_ports() {
@@ -249,5 +308,8 @@ list-ports)	list_ports "$@" ;;
 show-port)	show_port "$@" ;;
 set-ana)	set_ana "$@" ;;
 set-host)	set_host "$@" ;;
+add-ns)		add_ns "$@" ;;
+del-ns)		del_ns "$@" ;;
+set-ns)		set_ns "$@" ;;
 *)		die "unknown command: ${cmd}" ;;
 esac

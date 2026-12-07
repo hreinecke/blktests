@@ -38,6 +38,14 @@ sheep at 'host'. The target caches the ports in cache_dir, setup refreshes
 the cache. Ports can't be added or removed, and the TLS mode is a sheep
 option, too.
 
+add-ns creates another namespace VDI and adds it to the ACL, del-ns
+deletes the VDI with that NSID in the ACL, which makes sheep unregister
+the namespace. set-ns disables a namespace by removing its VDI from the
+ACL, which makes sheep unregister the namespace too, and enables it by
+adding the VDI back with the same NSID. The VDI of a disabled namespace
+is the VDI SUBSYSNQN-nsN outside any ACL, which 'dog vdi list -A any'
+finds, so set-ns can add it back and del-ns and cleanup can delete it.
+
 set-host changes the keys, the hash and the DH group of the host for
 every subsystem whose ACL lists the host, as sheep stores them per
 subsystem. sheep reads them again whenever the host authenticates.
@@ -51,6 +59,7 @@ from typing import Any
 from ..target import (
     DHCHAP_DHGROUPS,
     DHCHAP_HASHES,
+    Namespace,
     Port,
     Subsystem,
     Target,
@@ -217,21 +226,10 @@ class SheepdogTarget(Target):
         if tls != 'none':
             raise self._not_implemented('TLS')
         self._ports(refresh=True)
-        ns = self._ns_vdi(subsys.nqn, subsys.ns.nsid)
         # Fails if the subsystem exists, which must then stay as it is
         self._dog('acl', 'create', subsys.nqn)
         try:
-            self._dog(
-                'vdi',
-                'create',
-                ns,
-                str(self.config.get('vdi_size', '1G')),
-                '-u',
-                subsys.ns.uuid,
-            )
-            self._dog(
-                'acl', 'add', 'vdi', subsys.nqn, ns, '-n', str(subsys.ns.nsid)
-            )
+            self.add_ns(subsys.nqn, subsys.ns)
             self._dog('acl', 'add', 'member', subsys.nqn, subsys.hostnqn)
             if subsys.hostkey:
                 self._import_key(
@@ -244,6 +242,68 @@ class SheepdogTarget(Target):
         except (OSError, ValueError):
             self.cleanup(subsys.nqn)
             raise
+
+    def add_ns(self, subsysnqn: str, ns: Namespace) -> None:
+        vdi = self._ns_vdi(subsysnqn, ns.nsid)
+        self._dog(
+            'vdi',
+            'create',
+            vdi,
+            str(self.config.get('vdi_size', '1G')),
+            '-u',
+            ns.uuid,
+        )
+        self._dog('acl', 'add', 'vdi', subsysnqn, vdi, '-n', str(ns.nsid))
+
+    def _ns_vdi_in_acl(self, subsysnqn: str, nsid: int) -> str | None:
+        """Return the VDI of namespace nsid in the ACL, if any."""
+        acl = self._acl(subsysnqn)
+        if acl is None:
+            raise ValueError(f'no subsystem {subsysnqn}')
+        for vdi in acl.get('vdi', []):
+            # dog lists an empty slot as {}, or without a name
+            if vdi.get('nsid') == nsid and vdi.get('name'):
+                return str(vdi['name'])
+        return None
+
+    def _vdis_outside_acl(self, *names: str) -> list[str]:
+        """Return the VDIs which aren't in any ACL, of names or all."""
+        return [
+            str(r['name'])
+            for r in self._dog_json('vdi', 'list', '-A', 'any', *names)
+            if 'acl_id' not in r and not r.get('is_snapshot')
+        ]
+
+    def _disabled_ns_vdi(self, subsysnqn: str, nsid: int) -> str:
+        """Return the VDI of the disabled namespace nsid."""
+        vdi = self._ns_vdi(subsysnqn, nsid)
+        if vdi not in self._vdis_outside_acl(vdi):
+            raise ValueError(f'subsystem {subsysnqn} has no namespace {nsid}')
+        return vdi
+
+    def del_ns(self, subsysnqn: str, nsid: int) -> None:
+        vdi = self._ns_vdi_in_acl(subsysnqn, nsid)
+        if vdi is not None:
+            # Deleting the VDI makes sheep unregister the namespace
+            self._delete_vdi(vdi, '-A', subsysnqn)
+        else:
+            self._delete_vdi(self._disabled_ns_vdi(subsysnqn, nsid))
+
+    def set_ns(self, subsysnqn: str, nsid: int, enable: bool) -> None:
+        vdi = self._ns_vdi_in_acl(subsysnqn, nsid)
+        if enable:
+            if vdi is None:
+                vdi = self._disabled_ns_vdi(subsysnqn, nsid)
+                self._dog(
+                    'acl', 'add', 'vdi', subsysnqn, vdi, '-n', str(nsid)
+                )
+        elif vdi is not None:
+            # sheep unregisters the namespace before it lets the VDI go,
+            # dog waits for that
+            self._dog('acl', 'remove', 'vdi', subsysnqn, vdi)
+        else:
+            # Fails unless the namespace is disabled already
+            self._disabled_ns_vdi(subsysnqn, nsid)
 
     def _delete_vdi(self, name: str, *args: str) -> None:
         try:
@@ -261,6 +321,14 @@ class SheepdogTarget(Target):
             self._delete_vdi(hostnqn)
 
     def cleanup(self, subsysnqn: str) -> None:
+        self._cleanup_acl(subsysnqn)
+        # The VDIs of the disabled namespaces are out of the ACL
+        prefix = self._ns_vdi(subsysnqn, 0)[:-1]
+        for vdi in self._vdis_outside_acl():
+            if vdi.startswith(prefix) and vdi[len(prefix):].isdigit():
+                self._delete_vdi(vdi)
+
+    def _cleanup_acl(self, subsysnqn: str) -> None:
         acl = self._acl(subsysnqn)
         if acl is None:
             return
@@ -275,9 +343,8 @@ class SheepdogTarget(Target):
         for hostnqn in acl['member']:
             self._dog('acl', 'remove', 'member', subsysnqn, hostnqn)
             self._remove_keys(hostnqn, subsysnqn)
-        # The NVMe target of every sheep registers with the VDIs in the
-        # ACL, so sheep refuses 'acl remove vdi'. Deleting a VDI makes
-        # the targets unregister its namespace.
+        # Deleting a VDI makes the NVMe target of every sheep unregister
+        # its namespace.
         for vdi in acl.get('vdi', []):
             if vdi.get('name'):
                 self._delete_vdi(str(vdi['name']), '-A', subsysnqn)
