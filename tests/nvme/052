@@ -13,7 +13,8 @@ DESCRIPTION="Test file-ns creation/deletion under one subsystem"
 requires() {
 	_nvme_requires
 	_have_loop
-	_require_nvme_trtype_is_loop
+	_require_nvme_trtype_is_fabrics
+	_require_nvme_target_control_feature add-ns del-ns
 }
 
 set_conditions() {
@@ -32,8 +33,10 @@ test() {
 
 	_nvme_connect_subsys --no-wait-ns
 
+	# A remote target always sets up the subsystem with namespace
+	# def_nsid, so start after it
 	for ((i = 1; i <= iterations; i++)); do
-		nsid=$((def_nsid + i - 1))
+		nsid=$((def_nsid + i))
 		filepath="$(_nvme_def_file_path).${nsid}"
 		truncate -s "${NVME_IMG_SIZE}" "$filepath"
 		uuid=$(_create_nvmet_ns --blkdev "$filepath" --nsid "${nsid}")

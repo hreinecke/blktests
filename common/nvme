@@ -1347,6 +1347,23 @@ _create_nvmet_ns() {
 		esac
 	done
 
+	if [[ -n "${nvme_target_control}" ]]; then
+		if [[ "${resv_enable}" = true ]] || (( grpid != 1 )); then
+			echo "--resv_enable and --grpid are not supported" \
+			     "with a remote target" >&2
+			return 1
+		fi
+		# The remote target creates the storage of the namespace
+		# itself, --blkdev only applies to the local one. add-ns
+		# prints the UUID, a random one unless --uuid is given.
+		local -a ARGS=(--subsysnqn "${subsysnqn}" --nsid "${nsid}")
+		if [[ -n "${uuid}" ]]; then
+			ARGS+=(--uuid "${uuid}")
+		fi
+		"${nvme_target_control}" add-ns "${ARGS[@]}"
+		return
+	fi
+
 	subsys_path="${NVMET_CFS}/subsystems/${subsysnqn}"
 	ns_path="${subsys_path}/namespaces/${nsid}"
 	mkdir "${ns_path}"
@@ -1466,6 +1483,11 @@ _remove_nvmet_ns() {
 	local subsys_path="${NVMET_CFS}/subsystems/${nvmet_subsystem}"
 	local nvmet_ns_path="${subsys_path}/namespaces/${nsid}"
 
+	if [[ -n "${nvme_target_control}" ]]; then
+		"${nvme_target_control}" del-ns \
+			--subsysnqn "${nvmet_subsystem}" --nsid "${nsid}"
+		return
+	fi
 	_set_attr 0 "${nvmet_ns_path}/enable"
 	rmdir "${nvmet_ns_path}"
 }
