@@ -16,15 +16,15 @@ client, which talks to a sheep over the network, so no channel is needed.
 sheep maps the NVMe objects to VDIs:
 
   subsystem  an ACL named after the subsystem NQN
-  namespace  a VDI in the ACL; setup creates the VDI SUBSYSNQN-ns1 with
-             the subsystem UUID, which sheep reports as namespace UUID,
-             and adds it to the ACL as NSID 1
+  namespace  a VDI in the ACL; setup creates the VDI SUBSYSNQN-nsN with
+             the namespace UUID, which sheep reports, and adds it to the
+             ACL as NSID N
   host       a member of the ACL; the DH-HMAC-CHAP keys of a host are
              stored in a VDI named after the host NQN, per subsystem,
              along with the hash and DH group sheep selects
 
 Cleanup denies all hosts access to the ACL, removes the host, deletes the
-namespace VDI and deletes the ACL; sheep disconnects the controllers of
+namespace VDIs and deletes the ACL; sheep disconnects the controllers of
 the hosts an ACL doesn't allow, and unregisters the namespace and the
 subsystem from its NVMe target when their VDIs are deleted. dog can't
 delete a single DH-HMAC-CHAP key, so cleanup deletes the key VDI of the
@@ -73,7 +73,9 @@ class DogError(OSError):
 class SheepdogTarget(Target):
     """sheepdog cluster with NVMe-oF enabled sheep daemons."""
 
-    extra_features = dhchap_features(DHCHAP_HASHES + DHCHAP_DHGROUPS)
+    extra_features = ('nsid',) + dhchap_features(
+        DHCHAP_HASHES + DHCHAP_DHGROUPS
+    )
 
     def __init__(self, config: dict[str, Any]) -> None:
         super().__init__(config)
@@ -168,8 +170,8 @@ class SheepdogTarget(Target):
         return json.loads(self._dog(*args, '-j', quiet=True))
 
     @staticmethod
-    def _ns_vdi(subsysnqn: str) -> str:
-        return f'{subsysnqn}-ns1'
+    def _ns_vdi(subsysnqn: str, nsid: int) -> str:
+        return f'{subsysnqn}-ns{nsid}'
 
     def _acl(self, subsysnqn: str) -> dict[str, Any] | None:
         """Return the 'acl list' record of the subsystem's ACL."""
@@ -215,7 +217,7 @@ class SheepdogTarget(Target):
         if tls != 'none':
             raise self._not_implemented('TLS')
         self._ports(refresh=True)
-        ns = self._ns_vdi(subsys.nqn)
+        ns = self._ns_vdi(subsys.nqn, subsys.ns.nsid)
         # Fails if the subsystem exists, which must then stay as it is
         self._dog('acl', 'create', subsys.nqn)
         try:
@@ -225,9 +227,11 @@ class SheepdogTarget(Target):
                 ns,
                 str(self.config.get('vdi_size', '1G')),
                 '-u',
-                subsys.uuid,
+                subsys.ns.uuid,
             )
-            self._dog('acl', 'add', 'vdi', subsys.nqn, ns, '-n', '1')
+            self._dog(
+                'acl', 'add', 'vdi', subsys.nqn, ns, '-n', str(subsys.ns.nsid)
+            )
             self._dog('acl', 'add', 'member', subsys.nqn, subsys.hostnqn)
             if subsys.hostkey:
                 self._import_key(
@@ -257,11 +261,8 @@ class SheepdogTarget(Target):
             self._delete_vdi(hostnqn)
 
     def cleanup(self, subsysnqn: str) -> None:
-        ns = self._ns_vdi(subsysnqn)
         acl = self._acl(subsysnqn)
         if acl is None:
-            # setup might have failed before adding the VDI to the ACL
-            self._delete_vdi(ns)
             return
         # Deny all hosts first: sheep disconnects their controllers, so
         # I/O in flight fails with a transport error and the hosts retry
@@ -275,11 +276,11 @@ class SheepdogTarget(Target):
             self._dog('acl', 'remove', 'member', subsysnqn, hostnqn)
             self._remove_keys(hostnqn, subsysnqn)
         # The NVMe target of every sheep registers with the VDIs in the
-        # ACL, so sheep refuses 'acl remove vdi'. Deleting the VDI makes
-        # the targets unregister the namespace.
+        # ACL, so sheep refuses 'acl remove vdi'. Deleting a VDI makes
+        # the targets unregister its namespace.
         for vdi in acl.get('vdi', []):
-            if vdi.get('name') == ns:
-                self._delete_vdi(ns, '-A', subsysnqn)
+            if vdi.get('name'):
+                self._delete_vdi(str(vdi['name']), '-A', subsysnqn)
         self._dog('acl', 'delete', subsysnqn)
 
     def _host_acls(self, hostnqn: str) -> list[str]:

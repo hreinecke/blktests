@@ -48,7 +48,9 @@ HOST_ATTRS = {
 class NvmetTarget(Target):
     """Linux nvmet target."""
 
-    extra_features = dhchap_features(DHCHAP_HASHES + DHCHAP_DHGROUPS)
+    extra_features = ('nsid',) + dhchap_features(
+        DHCHAP_HASHES + DHCHAP_DHGROUPS
+    )
 
     def __init__(self, config: dict[str, Any]) -> None:
         super().__init__(config)
@@ -77,7 +79,8 @@ class NvmetTarget(Target):
             *self._port_args(tls),
             str(nr_ports),
             subsys.nqn,
-            subsys.uuid,
+            str(subsys.ns.nsid),
+            subsys.ns.uuid,
             str(self.config.get('blkdev', '')),
             str(self.config.get('img_size', '1G')),
             subsys.hostnqn,

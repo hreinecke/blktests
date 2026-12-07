@@ -69,6 +69,7 @@ def subsystem(args: argparse.Namespace) -> target.Subsystem:
         hostnqn=args.hostnqn,
         hostkey=args.hostkey,
         ctrlkey=args.ctrlkey,
+        namespace=target.Namespace(args.nsid, args.subsys_uuid),
     )
 
 
@@ -119,6 +120,7 @@ def add_subsys_args(
     parser.add_argument('--hostnqn', required=required)
     parser.add_argument('--ctrlkey', default='')
     parser.add_argument('--hostkey', default='')
+    parser.add_argument('--nsid', type=int, default=1)
 
 
 def add_port_args(parser: argparse.ArgumentParser, ports: bool) -> None:

@@ -55,7 +55,7 @@ nothing, to run against a target which is configured already.
 ### nvmet
 
 Runs the shell script `nvmet.sh` on the target through a channel. Setup
-creates the subsystem with namespace 1, allows the host and exports the
+creates the subsystem with its namespace, allows the host and exports the
 subsystem on new ports, one unless blktests asks for more. Unless `blkdev`
 is set, the namespace is a loop device on an image file in
 `/var/tmp/nvme-target-control` on the target. Cleanup removes the
@@ -99,10 +99,10 @@ The first time blktests asks for the subsystem UUID, the target creates the
 volume and the namespace `/vol/VOLUME/ns1` unless they exist. The volume
 gets no snapshots: the tests rewrite the namespace, snapshots would fill
 the volume. Setup creates the subsystem, allows the host and maps the
-namespace to it. Cleanup deletes the subsystem. The volume and namespace
-stay for the next run. The target caches the namespace UUID, the SVM UUID
-and the LIFs in `cache_dir`, and the DH-HMAC-CHAP secrets of the hosts,
-which ONTAP doesn't return.
+namespace to it, as NSID 1. Cleanup deletes the subsystem. The volume and
+namespace stay for the next run. The target caches the namespace UUID, the
+SVM UUID and the LIFs in `cache_dir`, and the DH-HMAC-CHAP secrets of the
+hosts, which ONTAP doesn't return.
 
 ONTAP derives the subsystem NQN from the subsystem name: `config
 --show-subsysnqn` shows the NQN of the subsystem `blktests`. The tests which
@@ -147,8 +147,9 @@ class ArrayTarget(Target):
     def setup(
         self, subsys: Subsystem, nr_ports: int = 1, tls: str = 'none'
     ) -> None:
-        # Create subsys.nqn with one namespace, allow subsys.hostnqn and
-        # export it on self.value('traddr'):self.value('trsvid').
+        # Create subsys.nqn with the namespace subsys.ns (its nsid and
+        # uuid), allow subsys.hostnqn and export it on
+        # self.value('traddr'):self.value('trsvid').
         ...
 
     def cleanup(self, subsysnqn: str) -> None: ...
@@ -169,7 +170,9 @@ by overriding `add_ports`, `add_port`, `remove_port`, `list_ports`,
 ones it overrides, followed by the class attribute `extra_features`: the
 DH-HMAC-CHAP hashes and DH groups the target supports, e.g.
 `dhchap-sha256` or `dhchap-ffdhe2048` (`dhchap_features()` builds them),
-and `tls` if it sets up TLS. blktests skips the tests which need a
+`tls` if it sets up TLS, and `nsid` if it creates the namespace with the
+NSID `setup --nsid` asks for, default 1; a target without `nsid` raises
+`NotImplementedError` for any other. blktests skips the tests which need a
 feature the target doesn't list, and the steps of nvme/042 and nvme/043
 which use an algorithm the target doesn't list. Without `list-ports` and
 `show-port`, blktests connects to `traddr` and `trsvid`.

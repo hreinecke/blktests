@@ -29,7 +29,8 @@ The ports are the NVMe/TCP LIFs, numbered 1..N by LIF name. Every
 subsystem is reachable on all of them. Ports can't be added or removed and
 ONTAP manages the ANA states. ONTAP can't modify the DH-HMAC-CHAP settings
 of a host: set-host removes the host and adds it again, which drops its
-connections. The target doesn't set up TLS.
+connections. The target doesn't set up TLS, and maps its namespace as
+NSID 1.
 """
 
 import base64
@@ -257,6 +258,10 @@ class OntapTarget(Target):
     ) -> None:
         if tls != 'none':
             raise NotImplementedError('OntapTarget does not set up TLS')
+        if subsys.ns.nsid != 1:
+            raise NotImplementedError(
+                'OntapTarget only maps its namespace as NSID 1'
+            )
         name = self._name(subsys.nqn)
         # A subsystem left by an aborted run would keep the namespace
         stale = self._records(

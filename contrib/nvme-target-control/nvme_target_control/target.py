@@ -24,6 +24,9 @@ DEF_SUBSYSNQN = 'blktests-subsystem-1'
 DEF_SUBSYS_UUID = '91fdba0d-f87b-4c25-b80f-db7be1418b9e'
 DEF_TRSVCID = '4420'
 
+# The valid NSIDs, 0 and FFFFFFFFh are reserved
+MAX_NSID = 0xFFFFFFFE
+
 # The DH-HMAC-CHAP hashes and DH groups, named as in the nvmet configfs
 # without hmac() around the hash
 DHCHAP_HASHES = ('sha256', 'sha384', 'sha512')
@@ -43,14 +46,42 @@ def dhchap_features(algorithms: Iterable[str]) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class Namespace:
+    """A namespace of a subsystem: its NSID and its UUID."""
+
+    nsid: int
+    uuid: str
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.nsid <= MAX_NSID:
+            raise ValueError(f'invalid NSID {self.nsid}')
+
+
+@dataclass(frozen=True)
 class Subsystem:
-    """The subsystem blktests wants to connect to."""
+    """The subsystem blktests wants to connect to.
+
+    uuid is the subsystem UUID blktests passes, which it expects as the
+    UUID of the namespace. namespace defaults to NSID 1 with that UUID.
+    """
 
     nqn: str
     uuid: str
     hostnqn: str
     hostkey: str = ''
     ctrlkey: str = ''
+    namespace: Namespace | None = None
+
+    def __post_init__(self) -> None:
+        if self.namespace is None:
+            # frozen: assign through object
+            object.__setattr__(self, 'namespace', Namespace(1, self.uuid))
+
+    @property
+    def ns(self) -> Namespace:
+        """The namespace, never None after __post_init__."""
+        assert self.namespace is not None
+        return self.namespace
 
 
 @dataclass(frozen=True)
@@ -147,9 +178,11 @@ class Target(ABC):
     def setup(
         self, subsys: Subsystem, nr_ports: int = 1, tls: str = 'none'
     ) -> None:
-        """Create subsys with one namespace and export it on new ports.
+        """Create subsys with its namespace, export it on new ports.
 
-        tls is one of TLS_MODES.
+        tls is one of TLS_MODES. A target which can only create NSID 1
+        raises NotImplementedError for another one; a target which can
+        create any lists the feature 'nsid' in extra_features.
         """
 
     @abstractmethod
@@ -162,7 +195,8 @@ class Target(ABC):
     # doesn't list.  Without list-ports and show-port, it connects to
     # traddr and trsvid.
 
-    # Features which are not commands, e.g. 'tls'
+    # Features which are not commands, e.g. 'tls', or 'nsid' for a target
+    # which creates the namespace with the NSID setup --nsid asks for
     extra_features: ClassVar[tuple[str, ...]] = ()
 
     def features(self) -> list[str]:
