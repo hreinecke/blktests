@@ -1304,6 +1304,34 @@ _nvmf_wait_for_state() {
 	return 0
 }
 
+# The image file of a namespace _create_nvmet_ns() creates the storage for
+_nvmet_ns_img() {
+	echo "${TMPDIR}/${1}-ns${2}.img"
+}
+
+# The image file of the loop device shared by the namespaces of a subsystem
+_nvmet_shared_img() {
+	echo "${TMPDIR}/${1}-shared.img"
+}
+
+# Detach the loop devices of image file $1 and remove it
+_nvmet_remove_img() {
+	local img="$1"
+	local dev
+
+	[[ -f "${img}" ]] || return 0
+	for dev in $(losetup --list --noheadings --output NAME \
+			     --associated "${img}"); do
+		losetup -d "${dev}"
+	done
+	rm -f "${img}"
+}
+
+# Create a namespace; without --blkdev, put it on a loop device of its own,
+# like a remote target does, which _remove_nvmet_ns() removes again. With
+# --shared-blkdev, all namespaces of the subsystem created so share one loop
+# device instead, which _remove_nvmet_subsystem() removes; that's cheaper
+# for tests creating many namespaces which don't do I/O to them.
 _create_nvmet_ns() {
 	local subsysnqn="${def_subsysnqn}"
 	local nsid="${def_nsid}"
@@ -1313,6 +1341,7 @@ _create_nvmet_ns() {
 	local subsys_path
 	local ns_path
 	local resv_enable=false
+	local shared=false
 
 	while [[ $# -gt 0 ]]; do
 		case $1 in
@@ -1340,6 +1369,10 @@ _create_nvmet_ns() {
 				grpid="$2"
 				shift 2
 				;;
+			--shared-blkdev)
+				shared=true
+				shift 1
+				;;
 			*)
 				echo "WARNING: unknown argument: $1"
 				shift
@@ -1354,7 +1387,7 @@ _create_nvmet_ns() {
 			return 1
 		fi
 		# The remote target creates the storage of the namespace
-		# itself, --blkdev only applies to the local one. add-ns
+		# itself, so --blkdev and --shared-blkdev are ignored. add-ns
 		# prints the UUID, a random one unless --uuid is given.
 		local -a ARGS=(--subsysnqn "${subsysnqn}" --nsid "${nsid}")
 		if [[ -n "${uuid}" ]]; then
@@ -1362,6 +1395,26 @@ _create_nvmet_ns() {
 		fi
 		"${nvme_target_control}" add-ns "${ARGS[@]}"
 		return
+	fi
+
+	if [[ -z "${blkdev}" && "${shared}" = true ]]; then
+		local img
+
+		img="$(_nvmet_shared_img "${subsysnqn}")"
+		if [[ -f "${img}" ]]; then
+			blkdev="$(losetup --list --noheadings --output NAME \
+				  --associated "${img}" | head -n 1)"
+		fi
+		if [[ -z "${blkdev}" ]]; then
+			truncate -s "${NVME_IMG_SIZE}" "${img}"
+			blkdev="$(losetup -f --show "${img}")"
+		fi
+	elif [[ -z "${blkdev}" ]]; then
+		local img
+
+		img="$(_nvmet_ns_img "${subsysnqn}" "${nsid}")"
+		truncate -s "${NVME_IMG_SIZE}" "${img}"
+		blkdev="$(losetup -f --show "${img}")"
 	fi
 
 	subsys_path="${NVMET_CFS}/subsystems/${subsysnqn}"
@@ -1490,6 +1543,9 @@ _remove_nvmet_ns() {
 	fi
 	_set_attr 0 "${nvmet_ns_path}/enable"
 	rmdir "${nvmet_ns_path}"
+
+	# The storage _create_nvmet_ns() created for the namespace, if any
+	_nvmet_remove_img "$(_nvmet_ns_img "${nvmet_subsystem}" "${nsid}")"
 }
 
 _remove_nvmet_subsystem() {
@@ -1500,6 +1556,8 @@ _remove_nvmet_subsystem() {
 		[ -d "${n}" ] || continue
 		_remove_nvmet_ns "${nvmet_subsystem}" "${n##*/}"
 	done
+	# The loop device of the namespaces created with --shared-blkdev
+	_nvmet_remove_img "$(_nvmet_shared_img "${nvmet_subsystem}")"
 	rm -f "${subsys_path}"/allowed_hosts/*
 	rmdir "${subsys_path}"
 }

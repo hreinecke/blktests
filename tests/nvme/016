@@ -26,21 +26,17 @@ test() {
 	local port
 	local -a ports
 	local i iterations="${NVME_NUM_ITER}"
-	local loop_dev
 	local nsid
-
-	loop_dev="$(losetup -f)"
 	local genctr=1
 
 	_nvmet_target_setup --blkdev none
 
 	# A remote target always sets up the subsystem with namespace
-	# def_nsid, so start after it. A remote target creates the storage
-	# of the namespace itself and ignores --blkdev.
+	# def_nsid, so start after it. No I/O is done, so the namespaces
+	# can share their storage.
 	for ((i = 1; i <= iterations; i++)); do
 		nsid=$((def_nsid + i))
-		_create_nvmet_ns --nsid "${nsid}" \
-				 --blkdev "${loop_dev}" > /dev/null
+		_create_nvmet_ns --nsid "${nsid}" --shared-blkdev > /dev/null
 	done
 
 	_get_nvmet_ports "${def_subsysnqn}" ports
