@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0+
 # Copyright (c) 2026 SUSE LLC and contributors
-"""Tests for the command line, the plugin lookup and the nvmet target."""
+"""Tests for the command line, the plugin lookup and the targets."""
 
 import contextlib
 import io
@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nvme_target_control import channel, cli, plugin, target
-from nvme_target_control.targets import nvmet
+from nvme_target_control.targets import nvmet, sheepdog
 
 CONFIG = """\
 [target]
@@ -484,6 +484,225 @@ class TestNvmet(unittest.TestCase):
         self.assertEqual(
             tgt.show_port('2'), target.Port('tcp', '10.0.0.1', '4421')
         )
+
+
+
+class TestSheepdogTarget(unittest.TestCase):
+    """The dog commands of the sheepdog target."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tgt = sheepdog.SheepdogTarget({'cache_dir': tmp.name})
+        self.runs: list[tuple[str, ...]] = []
+        self.acls: list[dict[str, Any]] = []
+        # 'vdi list -A any' records, the VDIs in an ACL have an acl_id
+        self.vdis: list[dict[str, Any]] = []
+
+        def dog(*args: str, quiet: bool = False) -> str:
+            self.runs.append(args)
+            return ''
+
+        def dog_json(*args: str) -> Any:
+            if args[0] == 'nvme':
+                return []
+            if args[0] == 'vdi':
+                self.assertEqual(args[:4], ('vdi', 'list', '-A', 'any'))
+                names = args[4:]
+                return [
+                    v for v in self.vdis if not names or v['name'] in names
+                ]
+            self.assertEqual(args[:2], ('acl', 'list'))
+            return [
+                a for a in self.acls if len(args) < 3 or a['name'] == args[2]
+            ]
+
+        mock.patch.object(self.tgt, '_dog', side_effect=dog).start()
+        mock.patch.object(
+            self.tgt, '_dog_json', side_effect=dog_json
+        ).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_features(self) -> None:
+        self.assertIn('set-host', self.tgt.features())
+        self.assertIn('nsid', self.tgt.features())
+        self.assertIn('add-ns', self.tgt.features())
+        self.assertIn('del-ns', self.tgt.features())
+        self.assertIn('set-ns', self.tgt.features())
+
+    def test_add_ns(self) -> None:
+        self.tgt.add_ns('nqn.s', target.Namespace(2, 'u2'))
+        self.assertEqual(
+            self.runs,
+            [('vdi', 'create', 'nqn.s-ns2', '1G', '-u', 'u2'),
+             ('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns2', '-n', '2')],
+        )  # fmt: skip
+
+    def test_del_ns(self) -> None:
+        self.acls = [
+            {
+                'name': 'nqn.s',
+                'member': [],
+                'vdi': [
+                    {'name': 'nqn.s-ns1', 'nsid': 1},
+                    {},
+                    {'name': 'other', 'nsid': 3},
+                ],
+            }
+        ]
+        self.tgt.del_ns('nqn.s', 3)
+        self.assertEqual(
+            self.runs, [('vdi', 'delete', 'other', '-A', 'nqn.s')]
+        )
+        with self.assertRaisesRegex(ValueError, 'no namespace 2'):
+            self.tgt.del_ns('nqn.s', 2)
+        with self.assertRaisesRegex(ValueError, 'no subsystem'):
+            self.tgt.del_ns('nqn.none', 1)
+
+    def acl_with(self, *vdis: dict[str, Any]) -> None:
+        self.acls = [{'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': list(vdis)}]
+
+    def test_set_ns(self) -> None:
+        self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
+        # enabling an enabled namespace changes nothing
+        self.tgt.set_ns('nqn.s', 1, True)
+        self.assertEqual(self.runs, [])
+
+        self.tgt.set_ns('nqn.s', 1, False)
+        self.assertEqual(
+            self.runs, [('acl', 'remove', 'vdi', 'nqn.s', 'nqn.s-ns1')]
+        )
+        # dog leaves an empty slot behind
+        self.acl_with({'nsid': 1})
+        self.vdis = [{'name': 'nqn.s-ns1'}]
+        self.runs.clear()
+        self.tgt.set_ns('nqn.s', 1, False)
+        self.assertEqual(self.runs, [])
+
+        self.tgt.set_ns('nqn.s', 1, True)
+        self.assertEqual(
+            self.runs,
+            [('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns1', '-n', '1')],
+        )
+
+    def test_set_ns_unknown(self) -> None:
+        self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
+        # in another ACL, so not a disabled namespace of nqn.s
+        self.vdis = [{'name': 'nqn.s-ns2', 'acl_id': 1}]
+        for enable in (True, False):
+            with self.assertRaisesRegex(ValueError, 'no namespace 2'):
+                self.tgt.set_ns('nqn.s', 2, enable)
+        with self.assertRaisesRegex(ValueError, 'no subsystem'):
+            self.tgt.set_ns('nqn.none', 1, False)
+        self.assertEqual(self.runs, [])
+
+    def test_disabled_ns_del_and_cleanup(self) -> None:
+        self.acl_with(
+            {'name': 'nqn.s-ns1', 'nsid': 1}, {'name': 'nqn.s-ns2', 'nsid': 2}
+        )
+        self.tgt.set_ns('nqn.s', 1, False)
+        self.tgt.set_ns('nqn.s', 2, False)
+        self.acl_with({}, {})
+        self.vdis = [
+            {'name': 'nqn.s-ns1'},
+            {'name': 'nqn.s-ns2'},
+            # not namespaces of nqn.s
+            {'name': 'nqn.s-nsx'},
+            {'name': 'nqn.s-ns3', 'acl_id': 1},
+            {'name': 'nqn.s-ns4', 'is_snapshot': True},
+        ]
+        self.runs.clear()
+        self.tgt.del_ns('nqn.s', 2)
+        self.assertEqual(self.runs, [('vdi', 'delete', 'nqn.s-ns2')])
+        del self.vdis[1]
+        self.runs.clear()
+        self.tgt.cleanup('nqn.s')
+        self.assertEqual(
+            self.runs,
+            [('acl', 'deny', 'nqn.s'),
+             ('acl', 'remove', 'member', 'nqn.s', 'nqn.h'),
+             ('acl', 'delete', 'nqn.s'),
+             ('vdi', 'delete', 'nqn.s-ns1')],
+        )  # fmt: skip
+
+    def test_setup_nsid(self) -> None:
+        subsys = target.Subsystem(
+            'nqn.s', 'uuid', 'nqn.h', namespace=target.Namespace(3, 'u3')
+        )
+        with mock.patch.object(self.tgt, '_ports'):
+            self.tgt.setup(subsys)
+        self.assertEqual(
+            self.runs,
+            [('acl', 'create', 'nqn.s'),
+             ('vdi', 'create', 'nqn.s-ns3', '1G', '-u', 'u3'),
+             ('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns3', '-n', '3'),
+             ('acl', 'add', 'member', 'nqn.s', 'nqn.h')],
+        )  # fmt: skip
+
+    def test_cleanup_all_namespaces(self) -> None:
+        # dog lists an empty ACL slot as {}
+        self.acls = [
+            {
+                'name': 'nqn.s',
+                'member': ['nqn.h'],
+                'vdi': [{'name': 'nqn.s-ns1'}, {}, {'name': 'nqn.s-ns3'}],
+            }
+        ]
+        self.tgt.cleanup('nqn.s')
+        delete = ('vdi', 'delete')
+        self.assertEqual(
+            self.runs,
+            [('acl', 'deny', 'nqn.s'),
+             ('acl', 'remove', 'member', 'nqn.s', 'nqn.h'),
+             (*delete, 'nqn.s-ns1', '-A', 'nqn.s'),
+             (*delete, 'nqn.s-ns3', '-A', 'nqn.s'),
+             ('acl', 'delete', 'nqn.s')],
+        )  # fmt: skip
+
+    def test_set_host(self) -> None:
+        self.acls = [
+            {'name': 'nqn.s1', 'member': ['nqn.h'], 'vdi': []},
+            {'name': 'nqn.s2', 'member': ['nqn.other'], 'vdi': []},
+            {'name': 'nqn.s3', 'member': ['nqn.h'], 'vdi': []},
+            # an ordinary VDI, not an ACL
+            {'name': 'nqn.h'},
+        ]
+        self.tgt.set_host(
+            'nqn.h',
+            {
+                'hostkey': 'DHHC-1:00:x:',
+                'ctrlkey': 'DHHC-1:00:y:\n',
+                'hash': 'hmac(sha512)',
+                'dhgroup': 'ffdhe2048',
+            },
+        )
+        imp = ('nvme', 'dhchap', 'import', 'nqn.h')
+        hash_dhgroup = ('-H', 'hmac(sha512)', '-D', 'ffdhe2048')
+        self.assertEqual(
+            self.runs,
+            [(*imp, 'DHHC-1:00:x:', '-f', '-A', 'nqn.s1'),
+             (*imp, 'DHHC-1:00:y:', '-f', '-c', '-A', 'nqn.s1'),
+             ('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s1',
+              *hash_dhgroup),
+             (*imp, 'DHHC-1:00:x:', '-f', '-A', 'nqn.s3'),
+             (*imp, 'DHHC-1:00:y:', '-f', '-c', '-A', 'nqn.s3'),
+             ('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s3',
+              *hash_dhgroup)],
+        )  # fmt: skip
+
+    def test_set_host_dhgroup_only(self) -> None:
+        self.acls = [{'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': []}]
+        self.tgt.set_host('nqn.h', {'dhgroup': 'null'})
+        self.assertEqual(
+            self.runs,
+            [('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s', '-D', 'null')],
+        )
+
+    def test_set_host_unknown_host(self) -> None:
+        self.acls = [{'name': 'nqn.s', 'member': ['nqn.other'], 'vdi': []}]
+        with self.assertRaises(ValueError):
+            self.tgt.set_host('nqn.h', {'hash': 'hmac(sha256)'})
+        self.assertEqual(self.runs, [])
 
 
 if __name__ == '__main__':

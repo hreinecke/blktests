@@ -136,6 +136,20 @@ ANA states and doesn't support SHA-384. The target doesn't set up TLS.
 The user needs the rights to manage volumes, namespaces and NVMe
 subsystems of the SVM.
 
+### sheepdog
+
+Configures a sheepdog cluster via the 'dog' management program.
+
+    [target]
+    type = "sheepdog"
+    trtype = "tcp"
+    dog = "path/to/dog"
+
+The sheepdog cluster is representing an NVMe subsystem as an ACL
+VDI, and each namespace is a VDI whose ACL is the subsystem ACL.
+Each cluster node has an NVMe target port, and the ANA states
+are managed internally.
+
 ## Adding a target
 
 A target is a subclass of `nvme_target_control.target.Target`. It gets the
