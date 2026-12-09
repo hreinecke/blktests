@@ -32,6 +32,8 @@ NVMET_DFS="/sys/kernel/debug/nvmet"
 nvme_trtype=${nvme_trtype:-}
 nvme_adrfam=${nvme_adrfam:-}
 declare -ag ports_to_hosts
+# The subsystems _nvmet_target_setup created with nvme-target-control
+declare -ag nvmet_target_subsystems
 
 # TMPDIR can not be referred out of test() or test_device() context. Instead of
 # global variable def_flie_path, use this getter function.
@@ -617,6 +619,13 @@ _cleanup_nvmet() {
 	done
 
 	if [[ -n "${nvme_target_control}" ]]; then
+		# A failed test may have left its subsystem, which would make
+		# the setup of the next test fail
+		for subsys in "${nvmet_target_subsystems[@]}"; do
+			echo "WARNING: Test did not clean up subsystem: ${subsys}"
+			"${nvme_target_control}" cleanup --subsysnqn "${subsys}" \
+				&> /dev/null
+		done
 		return
 	fi
 
@@ -1787,12 +1796,14 @@ _nvmet_target_setup() {
 			ARGS+=(--tlskey "${tlskey}")
 		fi
 
-		"${nvme_target_control}" setup \
+		if "${nvme_target_control}" setup \
 					 --subsysnqn "${subsysnqn}" \
 					 --subsys-uuid "${subsys_uuid:-$def_subsys_uuid}" \
 					 --hostnqn "${def_hostnqn}" \
 					 --ports "${num_ports}" \
-					 "${ARGS[@]}" &> /dev/null
+					 "${ARGS[@]}" &> /dev/null; then
+			nvmet_target_subsystems+=("${subsysnqn}")
+		fi
 		p=0
 		while (( p < num_ports )); do
 			# Set ports_to_hosts so that _get_fc_host_port() can return the correct host port
@@ -1924,6 +1935,8 @@ _nvmet_target_cleanup() {
 	local blkdev
 	local subsysnqn="${def_subsysnqn}"
 	local blkdev_type=""
+	local subsys
+	local -a left=()
 
 	while [[ $# -gt 0 ]]; do
 		case $1 in
@@ -1946,6 +1959,10 @@ _nvmet_target_cleanup() {
 		"${nvme_target_control}" cleanup \
 			--subsysnqn "${subsysnqn}" \
 			> /dev/null
+		for subsys in "${nvmet_target_subsystems[@]}"; do
+			[[ "${subsys}" != "${subsysnqn}" ]] && left+=("${subsys}")
+		done
+		nvmet_target_subsystems=("${left[@]}")
 		return
 	fi
 
