@@ -16,6 +16,9 @@
  *   4. Verify every byte beyond that point is zero.
  *   5. Repeat NR_ATTEMPTS times as the trailing data might incedentally be zeroed.
  *
+ * The request is limited to the Maximum Data Transfer Size of the
+ * controller, the host refuses larger ones.
+ *
  * Exit codes: 0 = all clean, 1 = stale data detected, 2 = setup error.
  */
 #define _GNU_SOURCE
@@ -31,7 +34,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#define BUF_LEN		(1024*256)
+#define MAX_BUF_LEN	(1024*256)
 #define NR_ATTEMPTS	64
 
 
@@ -47,6 +50,12 @@
 
 /* NVMe admin opcodes */
 #define NVME_ADMIN_GET_LOG_PAGE	0x02
+#define NVME_ADMIN_IDENTIFY	0x06
+
+/* Identify Controller: CNS value and offset of MDTS in the data */
+#define NVME_ID_CNS_CTRL	0x01
+#define NVME_ID_CTRL_MDTS	77
+#define NVME_ID_CTRL_LEN	4096
 
 
 /* ANA log page identifier */
@@ -95,6 +104,8 @@ static void hexdump(const char *label, const unsigned char *buf,
 	}
 }
 
+static unsigned int buf_len = MAX_BUF_LEN;
+
 static int nvme_admin_cmd(int fd, struct nvme_passthru_cmd *cmd)
 {
 	int ret;
@@ -108,6 +119,38 @@ static int nvme_admin_cmd(int fd, struct nvme_passthru_cmd *cmd)
 }
 
 /*
+ * Limit buf_len to the Maximum Data Transfer Size of the controller, in
+ * units of its minimum memory page size.  That is 4K at least, so this
+ * never exceeds what the host allows.
+ */
+static int limit_buf_len(int fd)
+{
+	struct nvme_passthru_cmd cmd = {
+		.opcode		= NVME_ADMIN_IDENTIFY,
+		.data_len	= NVME_ID_CTRL_LEN,
+		.cdw10		= NVME_ID_CNS_CTRL,
+	};
+	unsigned char *id;
+	void *p;
+	int ret;
+
+	ret = posix_memalign(&p, 4096, NVME_ID_CTRL_LEN);
+	if (ret) {
+		fprintf(stderr, "posix_memalign: %s\n", strerror(ret));
+		return ret;
+	}
+	id = p;
+	cmd.addr = (uintptr_t)id;
+	ret = nvme_admin_cmd(fd, &cmd);
+	if (!ret && id[NVME_ID_CTRL_MDTS] &&
+	    id[NVME_ID_CTRL_MDTS] < 32 &&
+	    (4096ULL << id[NVME_ID_CTRL_MDTS]) < buf_len)
+		buf_len = 4096U << id[NVME_ID_CTRL_MDTS];
+	free(id);
+	return ret;
+}
+
+/*
  * Request the ANA log page. NUMD (Number of Dwords, 0-based) is encoded
  * in CDW10[27:16] and tells the target how many bytes to return.
  */
@@ -117,8 +160,8 @@ static int get_ana_log(int fd, unsigned char *buf)
 		.opcode		= NVME_ADMIN_GET_LOG_PAGE,
 		.nsid		= NVME_NSID_ALL,
 		.addr		= (uintptr_t)buf,
-		.data_len	= BUF_LEN,
-		.cdw10		= NVME_LOG_ANA | NVME_LOG_NUMDL(BUF_LEN),
+		.data_len	= buf_len,
+		.cdw10		= NVME_LOG_ANA | NVME_LOG_NUMDL(buf_len),
 	};
 
 	return nvme_admin_cmd(fd, &cmd);
@@ -136,7 +179,7 @@ static unsigned int ana_valid_end(const unsigned char *buf)
 	uint16_t ngrps = le16toh(hdr->ngrps);
 	uint16_t g;
 
-	for (g = 0; g < ngrps && offset + sizeof(struct nvme_ana_group_desc) <= BUF_LEN; g++) {
+	for (g = 0; g < ngrps && offset + sizeof(struct nvme_ana_group_desc) <= buf_len; g++) {
 		const struct nvme_ana_group_desc *desc = (const void *)(buf + offset);
 		uint32_t nnsids = le32toh(desc->nnsids);
 
@@ -176,26 +219,31 @@ int main(int argc, char **argv)
 	 * instead of bouncing it: a bounce buffer is zero-filled, which would
 	 * hide the existing data and any bytes the target left unwritten.
 	 */
-	ret = posix_memalign(&p, 4096, BUF_LEN);
-	if (ret) {
-		fprintf(stderr, "posix_memalign: %s\n", strerror(ret));
-		return 2;
-	}
-	buf = p;
-
 	fd = open(argv[1], O_RDONLY);
 	if (fd < 0) {
 		perror(argv[1]);
-		free(buf);
 		return 2;
 	}
+	if (limit_buf_len(fd)) {
+		close(fd);
+		return 2;
+	}
+
+	ret = posix_memalign(&p, 4096, buf_len);
+	if (ret) {
+		fprintf(stderr, "posix_memalign: %s\n", strerror(ret));
+		close(fd);
+		return 2;
+	}
+	buf = p;
+	fprintf(stderr, "requesting %u bytes\n", buf_len);
 
 	for (i = 0; i < NR_ATTEMPTS; i++) {
 		unsigned int valid_end;
 		bool clean;
 
 		/* Set the buffer to a distinct pattern for debugging */
-		memset(buf, 0xAA, BUF_LEN);
+		memset(buf, 0xAA, buf_len);
 
 		if (get_ana_log(fd, buf)) {
 			rc = 2;
@@ -203,10 +251,10 @@ int main(int argc, char **argv)
 		}
 
 		valid_end = ana_valid_end(buf);
-		clean = is_zero(buf, valid_end, BUF_LEN);
+		clean = is_zero(buf, valid_end, buf_len);
 
 		if (!clean)
-			hexdump("ANA log page", buf, BUF_LEN);
+			hexdump("ANA log page", buf, buf_len);
 
 		fprintf(stderr, "attempt %d: valid data ends at offset 0x%02x, "
 			"tail %s\n", i + 1, valid_end,
