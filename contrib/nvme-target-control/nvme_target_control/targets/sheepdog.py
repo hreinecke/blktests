@@ -42,7 +42,8 @@ a port of a kernel target with TLS not required, so the target can't set
 up ports which require TLS. setup imports the TLS key of the host for the
 subsystem with 'dog nvme psk import', which makes sheep use it for the
 TLS handshake and announce TLS in the discovery log entries of the
-subsystem for the host.
+subsystem for the host. Without a TLS key, the host can still connect
+with TLS using the PSK secure concatenation generates.
 
 add-ns creates another namespace VDI and adds it to the ACL, del-ns
 deletes the VDI with that NSID in the ACL, which makes sheep unregister
@@ -53,8 +54,10 @@ is the VDI SUBSYSNQN-nsN outside any ACL, which 'dog vdi list -A any'
 finds, so set-ns can add it back and del-ns and cleanup can delete it.
 
 set-host changes the keys, the hash and the DH group of the host for
-every subsystem whose ACL lists the host, as sheep stores them per
-subsystem. sheep reads them again whenever the host authenticates.
+every subsystem setup created whose ACL lists the host, or for every
+subsystem listing the host if setup created none, as sheep stores them
+per subsystem. sheep reads them again whenever the host authenticates.
+The target keeps the subsystems setup created in cache_dir.
 """
 
 import json
@@ -104,6 +107,26 @@ class SheepdogTarget(Target):
             config.get('cache_dir', '~/.cache/nvme-target-control')
         ).expanduser()
         self.cache_file = cache / f'sheepdog-{self.host}-{self.port}.json'
+        # The subsystems setup created and cleanup didn't remove yet
+        self.subsys_file = (
+            cache / f'sheepdog-{self.host}-{self.port}-subsystems'
+        )
+
+    def _subsystems(self) -> set[str]:
+        """Return the subsystems setup created."""
+        try:
+            return set(self.subsys_file.read_text().split())
+        except FileNotFoundError:
+            return set()
+
+    def _set_subsystem(self, subsysnqn: str, created: bool) -> None:
+        subsystems = self._subsystems()
+        if created:
+            subsystems.add(subsysnqn)
+        else:
+            subsystems.discard(subsysnqn)
+        self.subsys_file.parent.mkdir(parents=True, exist_ok=True)
+        self.subsys_file.write_text(''.join(f'{n}\n' for n in subsystems))
 
     @staticmethod
     def _parse_nid(nid: str) -> tuple[str, str, str]:
@@ -246,11 +269,10 @@ class SheepdogTarget(Target):
             raise self._not_implemented(f'{nr_ports} ports')
         if tls == 'required':
             raise self._not_implemented('ports which require TLS')
-        if tls != 'none' and not subsys.tlskey:
-            raise self._not_implemented('TLS without a TLS key')
         self._ports(refresh=True)
         # Fails if the subsystem exists, which must then stay as it is
         self._dog('acl', 'create', subsys.nqn)
+        self._set_subsystem(subsys.nqn, True)
         try:
             self.add_ns(subsys.nqn, subsys.ns)
             self._dog('acl', 'add', 'member', subsys.nqn, subsys.hostnqn)
@@ -262,7 +284,7 @@ class SheepdogTarget(Target):
                 self._import_key(
                     subsys.hostnqn, subsys.nqn, subsys.ctrlkey, ctrl=True
                 )
-            if tls != 'none':
+            if tls != 'none' and subsys.tlskey:
                 self._dog(
                     'nvme',
                     'psk',
@@ -383,6 +405,7 @@ class SheepdogTarget(Target):
 
     def cleanup(self, subsysnqn: str) -> None:
         self._cleanup_acl(subsysnqn)
+        self._set_subsystem(subsysnqn, False)
         # The VDIs of the disabled namespaces are out of the ACL
         prefix = self._ns_vdi(subsysnqn, 0)[:-1]
         for vdi in self._vdis_outside_acl():
@@ -427,7 +450,10 @@ class SheepdogTarget(Target):
         acls = self._host_acls(hostnqn)
         if not acls:
             raise ValueError(f'no subsystem allows host {hostnqn}')
-        for acl in acls:
+        # Only the subsystems setup created, if any: the keys of the host
+        # for another one would keep cleanup from removing them
+        subsystems = self._subsystems()
+        for acl in [a for a in acls if a in subsystems] or acls:
             # The hash and the DH group are stored with the host key,
             # so import it first
             if 'hostkey' in attrs:

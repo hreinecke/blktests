@@ -542,12 +542,14 @@ class TestSheepdogTarget(unittest.TestCase):
                 target.Subsystem('nqn.s', 'u', 'nqn.h', tlskey=key),
                 tls='required',
             )
-        # sheep needs the key, it doesn't share the keyring of the host
-        with self.assertRaises(NotImplementedError):
+        self.assertEqual(self.runs, [])
+        # without a key, e.g. for secure concatenation, there's no import
+        with mock.patch.object(self.tgt, '_ports'):
             self.tgt.setup(
                 target.Subsystem('nqn.s', 'u', 'nqn.h'), tls='not-required'
             )
-        self.assertEqual(self.runs, [])
+        self.assertNotIn('psk', [r[1] for r in self.runs if len(r) > 1])
+        self.runs.clear()
 
         with mock.patch.object(self.tgt, '_ports'):
             self.tgt.setup(
@@ -766,6 +768,24 @@ class TestSheepdogTarget(unittest.TestCase):
              ('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s3',
               *hash_dhgroup)],
         )  # fmt: skip
+
+    def test_set_host_created_subsystems(self) -> None:
+        self.acls = [
+            {'name': 'nqn.other', 'member': ['nqn.h'], 'vdi': []},
+            {'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': []},
+        ]
+        with mock.patch.object(self.tgt, '_ports'):
+            self.tgt.setup(target.Subsystem('nqn.s', 'u', 'nqn.h'))
+        self.runs.clear()
+        # not the subsystem setup didn't create
+        self.tgt.set_host('nqn.h', {'hash': 'hmac(sha256)'})
+        self.assertEqual(
+            self.runs,
+            [('nvme', 'dhchap', 'set', 'nqn.h', '-A', 'nqn.s', '-H',
+              'hmac(sha256)')],
+        )  # fmt: skip
+        self.tgt.cleanup('nqn.s')
+        self.assertEqual(self.tgt._subsystems(), set())
 
     def test_set_host_dhgroup_only(self) -> None:
         self.acls = [{'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': []}]
