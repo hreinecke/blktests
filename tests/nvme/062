@@ -58,6 +58,7 @@ test() {
 
 	local hostkey
 	local tlskey
+	local tlskey_serial
 	local ctrl
 
 	hostkey=$(_nvme_run "keys gen-tls-psk" -n "${def_hostnqn}" -c "${def_subsysnqn}" -m 1 -I 1 -i 2> /dev/null)
@@ -67,6 +68,7 @@ test() {
 	fi
 	# The first line, -i also prints the serial number of the key
 	tlskey="${hostkey%%$'\n'*}"
+	tlskey_serial="$(sed -n 's/^Inserted TLS key //p' <<< "${hostkey}")"
 
 	_systemctl_start tlshd
 
@@ -106,6 +108,12 @@ test() {
 	fi
 
 	_systemctl_stop
+
+	# The host picks any key for the subsystem from the keyring, a
+	# target which doesn't share the keyring only has the latest one
+	if [[ -n "${tlskey_serial}" ]] && command -v keyctl > /dev/null; then
+		keyctl revoke "0x${tlskey_serial}" >> "$FULL" 2>&1
+	fi
 
 	echo "Test complete"
 }
