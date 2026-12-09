@@ -499,7 +499,7 @@ class TestSheepdogTarget(unittest.TestCase):
         # 'vdi list -A any' records, the VDIs in an ACL have an acl_id
         self.vdis: list[dict[str, Any]] = []
 
-        def dog(*args: str, quiet: bool = False) -> str:
+        def dog(*args: str, **kwargs: bool) -> str:
             self.runs.append(args)
             return ''
 
@@ -560,41 +560,89 @@ class TestSheepdogTarget(unittest.TestCase):
             self.tgt.del_ns('nqn.none', 1)
 
     def acl_with(self, *vdis: dict[str, Any]) -> None:
-        self.acls = [{'name': 'nqn.s', 'member': ['nqn.h'], 'vdi': list(vdis)}]
+        self.acls = [
+            {
+                'name': 'nqn.s',
+                'vdi_id': 7,
+                'member': ['nqn.h'],
+                'vdi': list(vdis),
+            }
+        ]
+
+    def fake_set_ns_dog(self, enabled: bool) -> list[bool]:
+        """Let 'acl add/remove vdi' fail like dog does, with exit codes."""
+        state = [enabled]
+
+        def dog(*args: str, **kwargs: bool) -> str:
+            self.runs.append(args)
+            enable = args[1] == 'add'
+            if state[0] == enable:
+                code = (
+                    sheepdog.EXIT_EXISTS if enable else sheepdog.EXIT_MISSING
+                )
+                err = sheepdog.DogError('dog failed', code)
+                err.stderr = 'already\n'
+                raise err
+            state[0] = enable
+            return ''
+
+        mock.patch.object(self.tgt, '_dog', side_effect=dog).start()
+        return state
 
     def test_set_ns(self) -> None:
         self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
-        # enabling an enabled namespace changes nothing
-        self.tgt.set_ns('nqn.s', 1, True)
-        self.assertEqual(self.runs, [])
-
-        self.tgt.set_ns('nqn.s', 1, False)
-        self.assertEqual(
-            self.runs, [('acl', 'remove', 'vdi', 'nqn.s', 'nqn.s-ns1')]
-        )
-        # dog leaves an empty slot behind
-        self.acl_with({'nsid': 1})
-        self.vdis = [{'name': 'nqn.s-ns1'}]
-        self.runs.clear()
-        self.tgt.set_ns('nqn.s', 1, False)
-        self.assertEqual(self.runs, [])
-
-        self.tgt.set_ns('nqn.s', 1, True)
-        self.assertEqual(
-            self.runs,
-            [('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns1', '-n', '1')],
-        )
+        state = self.fake_set_ns_dog(True)
+        add = ('acl', 'add', 'vdi', 'nqn.s', 'nqn.s-ns1', '-n', '1')
+        remove = ('acl', 'remove', 'vdi', 'nqn.s', 'nqn.s-ns1')
+        # dog decides, so setting the state the namespace has succeeds,
+        # without dog's complaint
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            for enable in (True, False, False, True):
+                self.tgt.set_ns('nqn.s', 1, enable)
+                self.assertEqual(state, [enable])
+        self.assertEqual(self.runs, [add, remove, remove, add])
+        self.assertEqual(stderr.getvalue(), '')
 
     def test_set_ns_unknown(self) -> None:
         self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
-        # in another ACL, so not a disabled namespace of nqn.s
+
+        def dog(*args: str, **kwargs: bool) -> str:
+            raise sheepdog.DogError('dog failed', 1)
+
+        mock.patch.object(self.tgt, '_dog', side_effect=dog).start()
+        # in another ACL, so not a namespace of nqn.s
         self.vdis = [{'name': 'nqn.s-ns2', 'acl_id': 1}]
         for enable in (True, False):
             with self.assertRaisesRegex(ValueError, 'no namespace 2'):
                 self.tgt.set_ns('nqn.s', 2, enable)
+            with self.assertRaisesRegex(ValueError, 'no namespace 3'):
+                self.tgt.set_ns('nqn.s', 3, enable)
         with self.assertRaisesRegex(ValueError, 'no subsystem'):
             self.tgt.set_ns('nqn.none', 1, False)
-        self.assertEqual(self.runs, [])
+
+    def test_set_ns_failure(self) -> None:
+        self.acl_with({'name': 'nqn.s-ns1', 'nsid': 1})
+
+        def dog(*args: str, **kwargs: bool) -> str:
+            err = sheepdog.DogError('dog failed', 1)
+            err.stderr = 'still locked\n'
+            raise err
+
+        mock.patch.object(self.tgt, '_dog', side_effect=dog).start()
+        for acl_id in (7, None):
+            self.vdis = [{'name': 'nqn.s-ns1', 'acl_id': acl_id}]
+            if acl_id is None:
+                del self.vdis[0]['acl_id']
+            for enable in (True, False):
+                stderr = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(stderr),
+                    self.assertRaises(sheepdog.DogError),
+                ):
+                    self.tgt.set_ns('nqn.s', 1, enable)
+                # dog's complaint is passed on with the failure
+                self.assertEqual(stderr.getvalue(), 'still locked\n')
 
     def test_disabled_ns_del_and_cleanup(self) -> None:
         self.acl_with(

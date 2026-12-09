@@ -53,6 +53,7 @@ subsystem. sheep reads them again whenever the host authenticates.
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,7 @@ from ..target import (
 )
 
 # The exit codes of dog, see include/exits.h
+EXIT_EXISTS = 3
 EXIT_MISSING = 5
 
 
@@ -77,6 +79,8 @@ class DogError(OSError):
     def __init__(self, message: str, returncode: int) -> None:
         super().__init__(message)
         self.returncode = returncode
+        # what dog printed on stderr, if the caller captured it
+        self.stderr = ''
 
 
 class SheepdogTarget(Target):
@@ -149,10 +153,13 @@ class SheepdogTarget(Target):
     def trsvid(self) -> str:
         return str(self._default_port()['trsvcid'])
 
-    def _dog(self, *args: str, quiet: bool = False) -> str:
+    def _dog(
+        self, *args: str, quiet: bool = False, capture: bool = False
+    ) -> str:
         """Run dog against the sheep, return what it printed on stdout.
 
-        Its stderr is passed through unless quiet.
+        Its stderr is passed through unless quiet, or kept in the DogError
+        with capture.
         """
         dog = str(self.config.get('dog', 'dog'))
         cmd = [dog, *args, '-a', self.host, '-p', self.port]
@@ -160,7 +167,13 @@ class SheepdogTarget(Target):
             ret = subprocess.run(
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL if quiet else None,
+                stderr=(
+                    subprocess.PIPE
+                    if capture
+                    else subprocess.DEVNULL
+                    if quiet
+                    else None
+                ),
                 text=True,
                 check=False,
             )
@@ -169,10 +182,12 @@ class SheepdogTarget(Target):
                 f"can't run '{dog}', set 'dog' in [target]", 0
             ) from None
         if ret.returncode:
-            raise DogError(
+            err = DogError(
                 f'{" ".join(cmd)} failed with exit code {ret.returncode}',
                 ret.returncode,
             )
+            err.stderr = ret.stderr or ''
+            raise err
         return ret.stdout
 
     def _dog_json(self, *args: str) -> Any:
@@ -290,20 +305,48 @@ class SheepdogTarget(Target):
             self._delete_vdi(self._disabled_ns_vdi(subsysnqn, nsid))
 
     def set_ns(self, subsysnqn: str, nsid: int, enable: bool) -> None:
-        vdi = self._ns_vdi_in_acl(subsysnqn, nsid)
-        if enable:
-            if vdi is None:
-                vdi = self._disabled_ns_vdi(subsysnqn, nsid)
+        acl = self._acl(subsysnqn)
+        if acl is None:
+            raise ValueError(f'no subsystem {subsysnqn}')
+        vdi = self._ns_vdi(subsysnqn, nsid)
+        # Let dog decide whether the namespace is enabled: it marks the
+        # VDI busy first, so a concurrent set-ns of the namespace waits
+        # instead of seeing its half-done change. Like writing 'enable' of
+        # a kernel target, setting the state the namespace has succeeds.
+        try:
+            if enable:
                 self._dog(
-                    'acl', 'add', 'vdi', subsysnqn, vdi, '-n', str(nsid)
+                    'acl', 'add', 'vdi', subsysnqn, vdi, '-n', str(nsid),
+                    capture=True,
                 )
-        elif vdi is not None:
-            # sheep unregisters the namespace before it lets the VDI go,
-            # dog waits for that
-            self._dog('acl', 'remove', 'vdi', subsysnqn, vdi)
-        else:
-            # Fails unless the namespace is disabled already
-            self._disabled_ns_vdi(subsysnqn, nsid)
+            else:
+                # sheep unregisters the namespace before it lets the VDI
+                # go, dog waits for that
+                self._dog(
+                    'acl', 'remove', 'vdi', subsysnqn, vdi, capture=True
+                )
+        except DogError as e:
+            if e.returncode == (EXIT_EXISTS if enable else EXIT_MISSING):
+                return
+            sys.stderr.write(e.stderr)
+            if not self._is_ns_vdi(vdi, int(acl['vdi_id'])):
+                raise ValueError(
+                    f'subsystem {subsysnqn} has no namespace {nsid}'
+                ) from e
+            raise
+
+    def _is_ns_vdi(self, vdi: str, acl_id: int) -> bool:
+        """Return whether vdi is in the ACL acl_id or in no ACL.
+
+        Unlike the VDI table of the ACL, the ACL id in the inode of the
+        VDI doesn't change before the change of its ACL is done.
+        """
+        return any(
+            r['name'] == vdi
+            and r.get('acl_id', acl_id) == acl_id
+            and not r.get('is_snapshot')
+            for r in self._dog_json('vdi', 'list', '-A', 'any', vdi)
+        )
 
     def _delete_vdi(self, name: str, *args: str) -> None:
         try:
