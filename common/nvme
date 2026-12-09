@@ -1708,6 +1708,7 @@ _nvmet_target_setup() {
 	local num_ports=1
 	local host_port=0
 	local tls="none"
+	local tlskey=""
 	local -a ARGS
 
 	while [[ $# -gt 0 ]]; do
@@ -1752,6 +1753,12 @@ _nvmet_target_setup() {
 				tls="required"
 				shift 1
 				;;
+			--tlskey)
+				# For a remote target, the local one uses the
+				# key in the keyring
+				tlskey="$2"
+				shift 2
+				;;
 			*)
 				echo "WARNING: unknown argument: $1"
 				shift
@@ -1776,6 +1783,9 @@ _nvmet_target_setup() {
 			ARGS+=(--ctrlkey "${ctrlkey}")
 		fi
 		_nvme_target_control_tls "${tls}" ARGS
+		if [[ -n "${tlskey}" ]]; then
+			ARGS+=(--tlskey "${tlskey}")
+		fi
 
 		"${nvme_target_control}" setup \
 					 --subsysnqn "${subsysnqn}" \

@@ -285,16 +285,23 @@ setup:
   --hostkey HOSTKEY
   --ports NR_PORTS
   --tls | --force-tls
+  --tlskey TLSKEY
 
 cleanup:
   --subsysnqn SUBSYSNQN
 
 config --show-features prints the optional commands the script supports,
 e.g. add-port, set-ana or set-host, the DH-HMAC-CHAP hashes and DH groups
-the target supports, e.g. dhchap-sha256 or dhchap-ffdhe2048, and tls if
-the target can set up TLS. blktests skips the tests which need a feature
-the list lacks: the authentication tests without dhchap-sha256, and
-nvme/042 and nvme/043 only the steps for the other missing algorithms.
+the target supports, e.g. dhchap-sha256 or dhchap-ffdhe2048, tls if the
+target can set up ports with TLS not required (--tls), and force-tls if
+it can set up ports which require TLS (--force-tls). blktests skips the
+tests which need a feature the list lacks: the authentication tests
+without dhchap-sha256, the TLS tests without tls, and nvme/042, nvme/043
+and nvme/062 only the steps for the missing algorithms or TLS modes.
+
+--tlskey is the TLS PSK of the host for the subsystem in the PSK
+interchange format, which the TLS tests insert into the '.nvme' keyring of
+the host, for a target which doesn't share that keyring.
 
 The tests which use more than one port, or add and remove ports, also need
 the port commands. A port is named by an ID the script picks:

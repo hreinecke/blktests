@@ -185,19 +185,24 @@ to it directly. A target configured with shell commands can use a channel:
 channel is a subclass of `Channel` which returns the command running
 `sh -s -- ARGS` on the target and the host name of the target.
 
-The port commands, `set-host` and the namespace commands are optional. A
-target implements them by overriding `add_ports`, `add_port`,
-`remove_port`, `list_ports`, `show_port`, `set_ana`, `set_host`, `add_ns`,
-`del_ns` and `set_ns`. `config --show-features` lists the
-ones it overrides, followed by the class attribute `extra_features`: the
-DH-HMAC-CHAP hashes and DH groups the target supports, e.g.
-`dhchap-sha256` or `dhchap-ffdhe2048` (`dhchap_features()` builds them),
-`tls` if it sets up TLS, and `nsid` if it creates the namespace with the
-NSID `setup --nsid` asks for, default 1; a target without `nsid` raises
-`NotImplementedError` for any other. blktests skips the tests which need a
-feature the target doesn't list, and the steps of nvme/042 and nvme/043
-which use an algorithm the target doesn't list. Without `list-ports` and
-`show-port`, blktests connects to `traddr` and `trsvid`.
+The port commands, the host commands and the namespace commands are
+optional. A target implements them by overriding `add_ports`, `add_port`,
+`remove_port`, `list_ports`, `show_port`, `set_ana`, `set_host`,
+`allow_host`, `disallow_host`, `add_ns`, `del_ns` and `set_ns`. `config
+--show-features` lists the ones it overrides, followed by the class
+attribute `extra_features`: the DH-HMAC-CHAP hashes and DH groups the
+target supports, e.g. `dhchap-sha256` or `dhchap-ffdhe2048`
+(`dhchap_features()` builds them), `tls` if it sets up ports with TLS
+not required, `force-tls` if it sets up ports which require TLS, and
+`nsid` if it creates the namespace with the NSID `setup --nsid` asks for,
+default 1; a target without `nsid` raises `NotImplementedError` for any
+other. blktests skips the tests which need a feature the target doesn't
+list, the steps of nvme/042 and nvme/043 which use an algorithm the target
+doesn't list, and the steps of nvme/062 with TLS required without
+`force-tls`. `subsys.tlskey` is the TLS PSK of the host from `setup
+--tlskey`, for a target which doesn't share the '.nvme' keyring with the
+host. Without `list-ports` and `show-port`, blktests connects to `traddr`
+and `trsvid`.
 
 ## Development
 

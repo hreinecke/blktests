@@ -179,12 +179,15 @@ class TestCli(ConfigTestCase):
         self.config.write_text(PLUGIN)
         ret, _, err = self.main([*SETUP_ARGS, '--ports', '3', '--tls'])
         self.assertEqual((ret, err), (0, ''))
-        ret, _, err = self.main([*SETUP_ARGS, '--force-tls'])
+        ret, _, err = self.main(
+            [*SETUP_ARGS, '--force-tls', '--tlskey', 'NVMeTLSkey-1:01:k:']
+        )
         self.assertEqual((ret, err), (0, ''))
-        (_, (_, n1, tls1)), (_, (_, n2, tls2)) = RecordingTarget.calls
+        (_, (s1, n1, tls1)), (_, (s2, n2, tls2)) = RecordingTarget.calls
         self.assertEqual(
             (n1, tls1, n2, tls2), (3, 'not-required', 1, 'required')
         )
+        self.assertEqual((s1.tlskey, s2.tlskey), ('', 'NVMeTLSkey-1:01:k:'))
         with (
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaises(SystemExit),
@@ -529,6 +532,32 @@ class TestSheepdogTarget(unittest.TestCase):
         self.assertIn('add-ns', self.tgt.features())
         self.assertIn('del-ns', self.tgt.features())
         self.assertIn('set-ns', self.tgt.features())
+
+    def test_tls(self) -> None:
+        self.assertIn('tls', self.tgt.features())
+        key = 'NVMeTLSkey-1:01:' + 'A' * 48 + ':'
+        # sheep accepts plain connections on a port which accepts TLS
+        with self.assertRaises(NotImplementedError):
+            self.tgt.setup(
+                target.Subsystem('nqn.s', 'u', 'nqn.h', tlskey=key),
+                tls='required',
+            )
+        # sheep needs the key, it doesn't share the keyring of the host
+        with self.assertRaises(NotImplementedError):
+            self.tgt.setup(
+                target.Subsystem('nqn.s', 'u', 'nqn.h'), tls='not-required'
+            )
+        self.assertEqual(self.runs, [])
+
+        with mock.patch.object(self.tgt, '_ports'):
+            self.tgt.setup(
+                target.Subsystem('nqn.s', 'u', 'nqn.h', tlskey=key + '\n'),
+                tls='not-required',
+            )
+        self.assertEqual(
+            self.runs[-1],
+            ('nvme', 'psk', 'import', 'nqn.h', key, '-A', 'nqn.s'),
+        )
 
     def test_add_ns(self) -> None:
         self.tgt.add_ns('nqn.s', target.Namespace(2, 'u2'))

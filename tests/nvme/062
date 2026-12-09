@@ -25,12 +25,39 @@ set_conditions() {
 	_set_nvme_trtype "$@"
 }
 
+_test_tls_required() {
+	local tlskey="$1"
+	local ctrl
+
+	_nvmet_target_setup --blkdev file --force-tls --tlskey "${tlskey}"
+
+	# Test unencrypted connection
+	echo "Test unencrypted connection w/ tls required (should fail)"
+	_nvme_connect_subsys --no-wait --expect-failure
+
+	_nvme_disconnect_subsys
+
+	# Test encrypted connection
+	echo "Test encrypted connection w/ tls required"
+	_nvme_connect_subsys --tls
+
+	ctrl=$(_find_nvme_dev "${def_subsysnqn}")
+	if ! _nvme_ctrl_tls_key "$ctrl" > /dev/null; then
+		echo "WARNING: connection is not encrypted"
+	fi
+
+	_nvme_disconnect_subsys
+
+	_nvmet_target_cleanup
+}
+
 test() {
 	echo "Running ${TEST_NAME}"
 
 	_setup_nvmet
 
 	local hostkey
+	local tlskey
 	local ctrl
 
 	hostkey=$(_nvme_run "keys gen-tls-psk" -n "${def_hostnqn}" -c "${def_subsysnqn}" -m 1 -I 1 -i 2> /dev/null)
@@ -38,10 +65,12 @@ test() {
 		echo "TLS key generation failed"
 		return 1
 	fi
+	# The first line, -i also prints the serial number of the key
+	tlskey="${hostkey%%$'\n'*}"
 
 	_systemctl_start tlshd
 
-	_nvmet_target_setup --blkdev file --tls
+	_nvmet_target_setup --blkdev file --tls --tlskey "${tlskey}"
 
 	# Test unencrypted connection
 	echo "Test unencrypted connection w/ tls not required"
@@ -68,26 +97,13 @@ test() {
 	# Reset target configuration
 	_nvmet_target_cleanup
 
-	_nvmet_target_setup --blkdev file --force-tls
-
-	# Test unencrypted connection
-	echo "Test unencrypted connection w/ tls required (should fail)"
-	_nvme_connect_subsys --no-wait --expect-failure
-
-	_nvme_disconnect_subsys
-
-	# Test encrypted connection
-	echo "Test encrypted connection w/ tls required"
-	_nvme_connect_subsys --tls
-
-	ctrl=$(_find_nvme_dev "${def_subsysnqn}")
-	if ! _nvme_ctrl_tls_key "$ctrl" > /dev/null; then
-                echo "WARNING: connection is not encrypted"
-        fi
-
-	_nvme_disconnect_subsys
-
-	_nvmet_target_cleanup
+	if ! _have_nvme_target_control_feature force-tls; then
+		echo "Target lacks force-tls, skipped" >> "$FULL"
+		echo "Test unencrypted connection w/ tls required (should fail)"
+		echo "Test encrypted connection w/ tls required"
+	else
+		_test_tls_required "${tlskey}"
+	fi
 
 	_systemctl_stop
 

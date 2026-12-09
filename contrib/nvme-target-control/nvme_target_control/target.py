@@ -71,6 +71,9 @@ class Subsystem:
     hostkey: str = ''
     ctrlkey: str = ''
     namespace: Namespace | None = None
+    # The TLS PSK of the host in the interchange format, for a target
+    # which doesn't share the '.nvme' keyring with the host
+    tlskey: str = ''
 
     def __post_init__(self) -> None:
         if self.namespace is None:

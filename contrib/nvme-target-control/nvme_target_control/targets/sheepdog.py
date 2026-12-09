@@ -35,8 +35,14 @@ The ports are the NVMe ports of the sheep, which their '-i' option sets,
 numbered 1 to N in the order of 'dog node list'. Every subsystem is
 reachable on all of them. traddr and trsvid default to the port of the
 sheep at 'host'. The target caches the ports in cache_dir, setup refreshes
-the cache. Ports can't be added or removed, and the TLS mode is a sheep
-option, too.
+the cache. Ports can't be added or removed.
+
+An NVMe/TCP port of sheep accepts connections with and without TLS, like
+a port of a kernel target with TLS not required, so the target can't set
+up ports which require TLS. setup imports the TLS key of the host for the
+subsystem with 'dog nvme psk import', which makes sheep use it for the
+TLS handshake and announce TLS in the discovery log entries of the
+subsystem for the host.
 
 add-ns creates another namespace VDI and adds it to the ACL, del-ns
 deletes the VDI with that NSID in the ACL, which makes sheep unregister
@@ -86,7 +92,7 @@ class DogError(OSError):
 class SheepdogTarget(Target):
     """sheepdog cluster with NVMe-oF enabled sheep daemons."""
 
-    extra_features = ('nsid',) + dhchap_features(
+    extra_features = ('nsid', 'tls') + dhchap_features(
         DHCHAP_HASHES + DHCHAP_DHGROUPS
     )
 
@@ -238,8 +244,10 @@ class SheepdogTarget(Target):
     ) -> None:
         if nr_ports != 1:
             raise self._not_implemented(f'{nr_ports} ports')
-        if tls != 'none':
-            raise self._not_implemented('TLS')
+        if tls == 'required':
+            raise self._not_implemented('ports which require TLS')
+        if tls != 'none' and not subsys.tlskey:
+            raise self._not_implemented('TLS without a TLS key')
         self._ports(refresh=True)
         # Fails if the subsystem exists, which must then stay as it is
         self._dog('acl', 'create', subsys.nqn)
@@ -253,6 +261,16 @@ class SheepdogTarget(Target):
             if subsys.ctrlkey:
                 self._import_key(
                     subsys.hostnqn, subsys.nqn, subsys.ctrlkey, ctrl=True
+                )
+            if tls != 'none':
+                self._dog(
+                    'nvme',
+                    'psk',
+                    'import',
+                    subsys.hostnqn,
+                    subsys.tlskey.strip(),
+                    '-A',
+                    subsys.nqn,
                 )
         except (OSError, ValueError):
             self.cleanup(subsys.nqn)

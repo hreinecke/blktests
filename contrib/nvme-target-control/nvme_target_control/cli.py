@@ -71,6 +71,7 @@ def subsystem(args: argparse.Namespace) -> target.Subsystem:
         hostkey=args.hostkey,
         ctrlkey=args.ctrlkey,
         namespace=target.Namespace(args.nsid, args.subsys_uuid),
+        tlskey=args.tlskey,
     )
 
 
@@ -130,6 +131,7 @@ def add_subsys_args(
     parser.add_argument('--hostnqn', required=required)
     parser.add_argument('--ctrlkey', default='')
     parser.add_argument('--hostkey', default='')
+    parser.add_argument('--tlskey', default='')
     parser.add_argument('--nsid', type=int, default=1)
 
 
