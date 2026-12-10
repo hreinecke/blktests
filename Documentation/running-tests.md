@@ -294,7 +294,8 @@ config --show-features prints the optional commands the script supports,
 e.g. add-port, set-ana or set-host, the DH-HMAC-CHAP hashes and DH groups
 the target supports, e.g. dhchap-sha256 or dhchap-ffdhe2048, tls if the
 target can set up ports with TLS not required (--tls), and force-tls if
-it can set up ports which require TLS (--force-tls). blktests skips the
+it can set up ports which require TLS (--force-tls), and resv if its
+namespaces support reservations. blktests skips the
 tests which need a feature the list lacks: the authentication tests
 without dhchap-sha256, the TLS tests without tls, and nvme/042, nvme/043
 and nvme/062 only the steps for the missing algorithms or TLS modes.

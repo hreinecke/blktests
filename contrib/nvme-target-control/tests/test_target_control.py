@@ -532,6 +532,7 @@ class TestSheepdogTarget(unittest.TestCase):
         self.assertIn('add-ns', self.tgt.features())
         self.assertIn('del-ns', self.tgt.features())
         self.assertIn('set-ns', self.tgt.features())
+        self.assertIn('resv', self.tgt.features())
 
     def test_tls(self) -> None:
         self.assertIn('tls', self.tgt.features())

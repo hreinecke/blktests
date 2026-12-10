@@ -196,7 +196,8 @@ target supports, e.g. `dhchap-sha256` or `dhchap-ffdhe2048`
 not required, `force-tls` if it sets up ports which require TLS, and
 `nsid` if it creates the namespace with the NSID `setup --nsid` asks for,
 default 1; a target without `nsid` raises `NotImplementedError` for any
-other. blktests skips the tests which need a feature the target doesn't
+other. `resv` means the namespaces support reservations, as with
+`resv_enable` set on a kernel target. blktests skips the tests which need a feature the target doesn't
 list, the steps of nvme/042 and nvme/043 which use an algorithm the target
 doesn't list, and the steps of nvme/062 with TLS required without
 `force-tls`. `subsys.tlskey` is the TLS PSK of the host from `setup

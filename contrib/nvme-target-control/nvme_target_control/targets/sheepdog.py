@@ -95,7 +95,8 @@ class DogError(OSError):
 class SheepdogTarget(Target):
     """sheepdog cluster with NVMe-oF enabled sheep daemons."""
 
-    extra_features = ('nsid', 'tls') + dhchap_features(
+    # sheep supports reservations on every namespace
+    extra_features = ('nsid', 'tls', 'resv') + dhchap_features(
         DHCHAP_HASHES + DHCHAP_DHGROUPS
     )
 

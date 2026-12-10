@@ -178,6 +178,19 @@ _have_nvme_target_control_feature() {
 	[[ "${features}" =~ $feature ]]
 }
 
+# Check if the namespace supports reservations: a namespace of the local
+# target with resv_enable, or every namespace of a remote target with the
+# feature resv. Takes the configfs path of the namespace.
+_nvmet_ns_has_resv() {
+	local ns_path=$1
+
+	if [[ -n "${nvme_target_control}" ]]; then
+		_have_nvme_target_control_feature resv
+		return
+	fi
+	[[ -f "${ns_path}/resv_enable" ]]
+}
+
 # Check if the target supports the DH-HMAC-CHAP hash or DH group, e.g. sha384
 # or ffdhe2048, and log it if it doesn't. Every target which can do
 # DH-HMAC-CHAP supports sha256, a secret with hash none needs no support.

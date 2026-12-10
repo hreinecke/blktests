@@ -235,7 +235,7 @@ test() {
 		report_arg="--eds"
 	fi
 
-	if [[ -f "${ns_path}/resv_enable" ]] ; then
+	if _nvmet_ns_has_resv "${ns_path}"; then
 		test_preempt
 	else
 		SKIP_REASONS+=("missing reservation feature")

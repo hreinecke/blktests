@@ -178,7 +178,7 @@ test() {
 	ns_id=$(echo "${ns}" | grep -oE '[0-9]+' | sed -n '2p')
 	ns_path="${subsys_path}/namespaces/${ns_id}"
 
-	if [[ -f "${ns_path}/resv_enable" ]] ; then
+	if _nvmet_ns_has_resv "${ns_path}"; then
 		test_resv "${ns}"
 	else
 		SKIP_REASONS+=("missing reservation feature")
